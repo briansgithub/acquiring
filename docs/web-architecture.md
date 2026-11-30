@@ -1,4 +1,6 @@
-# Architecture
+# Sacred Ring prototype architecture
+
+**Archived and defunct.** This guide documents the [historical Sacred Ring prototype](../web/README.md). The prototype is invalid as a reference for current Acquiring behavior. The current web implementation lives in [`pwa/`](../pwa/README.md).
 
 Reverse-engineers Hooktheory TheoryTab chord JSON into correct piano voicings + Roman symbols, validates with a closed-loop oracle, and plays it back in a browser web.
 

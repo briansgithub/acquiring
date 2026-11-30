@@ -70,3 +70,6 @@ acquiring-asc.json
 # Local PWA catalog packages and launch settings
 /pwa/public/dev-catalog/
 /.claude/launch.json
+
+# Local archives, release evidence, and signing material
+/.local-acquiring/

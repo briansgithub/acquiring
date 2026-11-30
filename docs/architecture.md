@@ -1,12 +1,14 @@
 # Acquiring product architecture
 
-Acquiring is a monorepo containing three independently releasable applications:
+Acquiring is a monorepo containing three platform applications:
 
-- `web/` — JavaScript browser UI, audio engine, and local Node server.
+- [`pwa/`](../pwa/README.md) — React and TypeScript progressive web app.
 - `android/` — Kotlin and Jetpack Compose application.
 - `ios/` — Swift and SwiftUI application.
 
 The applications do not share runtime code. They share contracts and behavioral fixtures under `contracts/`, allowing each platform to use its native UI, persistence, audio, and concurrency frameworks.
+
+The [Sacred Ring web prototype](../web/README.md) is archived. Its implementation and behavior are historical.
 
 ## UI terminology
 
@@ -18,7 +20,7 @@ The **Playback UI** is the song/section page formerly called Quiz, including bot
 
 The downloadable catalog is a replaceable, read-mostly SQLite database packaged as gzip. Its schema and validation requirements live in `contracts/catalog/`. Platform-owned records such as playlists and preferences live outside that catalog so an atomic catalog update cannot erase user data.
 
-Music-theory parity is specified by `contracts/fixtures/corpus_parity.json`. Web and Android execute the corpus against their chord engines. The iOS shell only validates that the corpus is bundled and decodable until the Swift chord engine is implemented.
+Music-theory parity is specified by `contracts/fixtures/corpus_parity.json`. The archived Sacred Ring engine and Android execute the corpus against their chord engines. The iOS shell only validates that the corpus is bundled and decodable until the Swift chord engine is implemented.
 
 ## Data flow
 
@@ -29,4 +31,4 @@ Music-theory parity is specified by `contracts/fixtures/corpus_parity.json`. Web
 
 ## Releases
 
-Web, Android, and iOS use independent release tags (`web/v…`, `android/v…`, and `ios/v…`). Contract changes run all platform checks even when only one application is being released.
+Android and iOS use independent release tag namespaces (`android/v…` and `ios/v…`). The `web/v…` namespace records historical Sacred Ring releases. See the [PWA guide](../pwa/README.md) for current web build and verification commands.

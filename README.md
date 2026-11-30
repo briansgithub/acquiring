@@ -6,19 +6,17 @@ Acquiring is a three-platform music-theory and ear-training product. The monorep
 
 | Platform | Location | Technology |
 | --- | --- | --- |
-| Web | `web/` | JavaScript, HTML, CSS, Tone.js |
+| Web (PWA) | [`pwa/`](pwa/README.md) | React, TypeScript, Vite |
 | Android | `android/` | Kotlin and Jetpack Compose |
 | iOS | `ios/` | Swift and SwiftUI |
 
 The applications remain platform-native. Cross-platform agreement is enforced through `contracts/`, not shared runtime code.
 
+The [Sacred Ring web prototype](web/README.md) is archived for historical research.
+
 ## Quick start
 
-Launch the web application:
-
-```bash
-python tooling/commands/launch_player.py
-```
+Follow the [Acquiring PWA quick start](pwa/README.md) to run the current web app.
 
 Run Android unit tests:
 
@@ -40,7 +38,7 @@ Bulky catalog, playback, and harvest data lives outside Git in `acquiring_data/`
 
 - `docs/architecture.md` — product and platform boundaries
 - `docs/data-root.md` — runtime-data location and compatibility rules
-- `docs/web-architecture.md` — web engine and oracle internals
+- [Archived Sacred Ring architecture](docs/web-architecture.md) — prototype engine and oracle internals
 - `docs/porting-plan.md` — sole active Android-to-iOS execution plan and review contract
 - `docs/feature-parity.md` — stable F001–F055 capability inventory and platform status
 - `docs/android-app-analysis.md` — audited final Android behavior behind the parity inventory
