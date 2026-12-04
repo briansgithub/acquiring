@@ -251,7 +251,11 @@ internal fun PlaybackTab(
     var inertiaGeneration by remember { mutableStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
-    var scrubBeat by remember(section) { mutableStateOf(1.0) }
+    // Not keyed on the section: the timeline drag detector outlives a section change
+    // whose endBeat matches, and a fresh state here left it writing the old one while
+    // the timeline drew this one (a frozen drag, then a jump on release). The
+    // timeline effect below resets the beat for each new section instead.
+    var scrubBeat by remember { mutableStateOf(1.0) }
     var intervalPreviewJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
 
