@@ -1142,10 +1142,22 @@ internal class PlaybackEngine(
 
         fun writeFully(samples: ShortArray, count: Int) {
             var offset = 0
+            var stalledWrites = 0
             while (offset < count) {
                 val written = sink?.write(samples, offset, count - offset)
                     ?: throw AudioWriteException(AudioTrack.ERROR_DEAD_OBJECT)
-                if (written <= 0) throw AudioWriteException(written)
+                if (written < 0) throw AudioWriteException(written)
+                if (written == 0) {
+                    // A blocking write returns 0 instead of waiting when the track is not
+                    // playing and its buffer is full: priming asked for more than the
+                    // track holds, or the system paused it. Starting it lets the write
+                    // drain; only a track that still accepts nothing is a failure.
+                    if (++stalledWrites > MAX_STALLED_WRITES) throw AudioWriteException(written)
+                    sink?.play()
+                    sinkStarted = true
+                    continue
+                }
+                stalledWrites = 0
                 offset += written
             }
         }
@@ -1199,9 +1211,12 @@ internal class PlaybackEngine(
             }
             if (commands.isNotEmpty()) {
                 try {
+                    // writeFully() may have started a track whose buffer filled early.
+                    if (sinkStarted) sink?.pause()
                     sink?.flush()
                 } catch (_: Exception) {
                 }
+                sinkStarted = false
                 activeRenderer.seek(reanchorBeat(primeStartBeat), preserveVoiceProgress = true)
                 resetClock()
                 return false
@@ -1374,7 +1389,10 @@ internal class PlaybackEngine(
                             capacityFrames,
                             targetBufferFrames + framesForMs(BUFFER_GROWTH_MS)
                         )
-                        sink?.setBufferSizeInFrames(targetBufferFrames)
+                        // The track may grant less than asked. Priming fills exactly this
+                        // many frames into a stopped track, so it must be what the track holds.
+                        val granted = sink?.setBufferSizeInFrames(targetBufferFrames) ?: 0
+                        if (granted > 0) targetBufferFrames = granted.coerceAtMost(capacityFrames)
                         Log.w(TAG, "Playback audio underrun; growing buffer to $targetBufferFrames frames")
                     }
                     lastUnderrunCount = underruns
@@ -1418,6 +1436,7 @@ internal class PlaybackEngine(
         private const val BUFFER_GROWTH_MS = 40
         private const val MAX_BUFFER_MS = 200
         private const val MAX_CLOCK_SEGMENTS = 512
+        private const val MAX_STALLED_WRITES = 3
         private const val RELEASE_JOIN_MS = 1_000L
 
         private fun createAndroidSink(capacityFrames: Int, sampleRate: Int): PlaybackAudioSink {
