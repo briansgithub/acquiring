@@ -30,6 +30,19 @@ internal object PlaybackFrameRate {
     private const val PREFS = "display_preferences"
     private const val RETIRED_KEY = "timelineFrameRate"
 
+    /**
+     * Only a moving timeline needs the top rate. Holding that vote on every screen kept
+     * an LTPO panel at 120 Hz over static menus and a paused song instead of letting it
+     * drop; touch and scrolling still raise the rate on their own.
+     */
+    @Volatile private var timelineAnimating = false
+
+    fun setTimelineAnimating(context: Context, animating: Boolean) {
+        if (timelineAnimating == animating) return
+        timelineAnimating = animating
+        apply(context)
+    }
+
     fun initialize(context: Context) {
         context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -44,12 +57,17 @@ internal object PlaybackFrameRate {
     }
 
     fun apply(window: Window) {
-        val display = window.decorView.display ?: displayOf(window.context)
-        val fps = maximumRefreshRate(display)
         val params = window.attributes
         // The Pixel 9 Pro is already in a 120 Hz physical mode. Rendering stays at
         // 60 until this vote changes. Do not pin preferredDisplayModeId: that can
         // switch resolution, and the render cap is this rate, not the mode id.
+        // Zero means no preference, which hands the rate back to the system.
+        val fps = if (timelineAnimating) {
+            maximumRefreshRate(window.decorView.display ?: displayOf(window.context))
+        } else {
+            0f
+        }
+        if (params.preferredRefreshRate == fps && params.preferredDisplayModeId == 0) return
         params.preferredRefreshRate = fps
         params.preferredDisplayModeId = 0
         window.attributes = params

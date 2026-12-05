@@ -307,6 +307,15 @@ internal fun PlaybackTab(
             withFrameNanos { frameClock.value = it }
         }
     }
+    // The top refresh rate only while the timeline is actually moving.
+    val frameRateContext = androidx.compose.ui.platform.LocalContext.current
+    val timelineAnimating = !isSimpleMode && (isPlaying || isScrubbing)
+    LaunchedEffect(frameRateContext, timelineAnimating) {
+        PlaybackFrameRate.setTimelineAnimating(frameRateContext, timelineAnimating)
+    }
+    DisposableEffect(frameRateContext) {
+        onDispose { PlaybackFrameRate.setTimelineAnimating(frameRateContext, false) }
+    }
 
     val pixelsPerBeat = 60f
     val chordLaneHeight = 40.dp
@@ -1136,6 +1145,18 @@ internal fun PlaybackTab(
                     onDispose { latestOnKeyDisplayChange(null) }
                 }
                 val romanNumeralPainter = remember { RomanNumeralPainter() }; val pixelsPerBeatPx = with(density) { pixelsPerBeat.dp.toPx() }
+                // Each frame looks up only the notes and chords near the playhead.
+                val melodyIndex = remember(timelineMelodyVisuals) {
+                    BeatSpanIndex(timelineMelodyVisuals, { it.beat }, { it.duration })
+                }
+                val chordIndex = remember(timelineChordVisuals) {
+                    BeatSpanIndex(timelineChordVisuals, { it.beat }, { it.duration })
+                }
+                // Fitting a numeral is a 13-step font-size search. Its result depends only on
+                // the chord and its box, so it is measured once, not on every frame.
+                val chordNumeralLayouts = remember(timelineChordVisuals, pixelsPerBeatPx, density) {
+                    HashMap<PlaybackTimelineChordVisual, MeasuredRomanNumeralDisplay?>()
+                }
                 val timelineContentDescription = remember(
                     currentChord,
                     sectionKeys,
@@ -1372,12 +1393,15 @@ internal fun PlaybackTab(
                                 currentBeat
                             }
                             val translationX = centerX - (playBeat - 1).toFloat() * pixelsPerBeatPx
+                            val visibleFromBeat = 1.0 + (-translationX / pixelsPerBeatPx).toDouble()
+                            val visibleToBeat = 1.0 + ((size.width - translationX) / pixelsPerBeatPx).toDouble()
                             drawContext.canvas.save(); drawContext.canvas.translate(translationX, 0f)
-                            timelineMelodyVisuals.forEach { note ->
+                            for (noteIndex in melodyIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
+                                val note = melodyIndex.items[noteIndex]
                                 val x = (note.beat - 1).toFloat() * pixelsPerBeatPx
                                 val w = note.duration.toFloat() * pixelsPerBeatPx
                                 val screenX = x + translationX
-                                if (screenX + w < 0f || screenX > size.width) return@forEach
+                                if (screenX + w < 0f || screenX > size.width) continue
                                 val y = melodyBaseY - (note.staffDegree * noteHeight)
                                 val isActive = playBeat >= note.beat &&
                                     playBeat < note.beat + note.duration
@@ -1445,11 +1469,12 @@ internal fun PlaybackTab(
                                     melodyScorePaint
                                 )
                             }
-                            timelineChordVisuals.forEach { chord ->
+                            for (chordIndexInView in chordIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
+                                val chord = chordIndex.items[chordIndexInView]
                                 val x = (chord.beat - 1).toFloat() * pixelsPerBeatPx
                                 val w = chord.duration.toFloat() * pixelsPerBeatPx
                                 val screenX = x + translationX
-                                if (screenX + w < 0f || screenX > size.width) return@forEach
+                                if (screenX + w < 0f || screenX > size.width) continue
                                 val isActive = playBeat >= chord.beat &&
                                     playBeat < chord.beat + chord.duration
                                 val inQuizPassage = initialPassage?.let { chord.beat < it.second && chord.beat+chord.duration > it.first } == true
@@ -1476,7 +1501,12 @@ internal fun PlaybackTab(
                                     if (innerWidth > 12.dp.toPx() && innerHeight > 12.dp.toPx()) {
                                         val minFontSize = 8.sp.toPx()
                                         val maxFontSize = kotlin.math.min(innerHeight * 0.9f, innerWidth * 0.58f)
-                                        val measured = romanNumeralPainter.fitDisplay(display, minFontSize, maxFontSize, innerWidth, innerHeight, 4.dp.toPx())
+                                        val measured = if (chordNumeralLayouts.containsKey(chord)) {
+                                            chordNumeralLayouts[chord]
+                                        } else {
+                                            romanNumeralPainter.fitDisplay(display, minFontSize, maxFontSize, innerWidth, innerHeight, 4.dp.toPx())
+                                                .also { chordNumeralLayouts[chord] = it }
+                                        }
                                         if (measured != null) romanNumeralPainter.draw(canvas = drawContext.canvas.nativeCanvas, layout = measured, centerX = x + w / 2f, centerY = mLaneHeightPx + cLaneHeightPx / 2f + measured.baseFontSizePx * 0.035f, color = Color.White.toArgb())
                                     }
                                 }
@@ -1490,9 +1520,12 @@ internal fun PlaybackTab(
                             )
 
                             val pitchEstimate = melodyTimelinePitchEstimate
-                            val activeMelodyVisual = timelineMelodyVisuals.lastOrNull { visual ->
-                                playBeat >= visual.beat && playBeat < visual.beat + visual.duration
-                            }
+                            val activeMelodyVisual = melodyIndex.indicesOverlapping(playBeat, playBeat)
+                                .lastOrNull { i ->
+                                    val visual = melodyIndex.items[i]
+                                    playBeat >= visual.beat && playBeat < visual.beat + visual.duration
+                                }
+                                ?.let { melodyIndex.items[it] }
                             val isMelodyMonitoring =
                                 persistentPitchController.selection == PersistentPitchSelection.Melody &&
                                     persistentPitchController.phase == PersistentPitchPhase.LISTENING &&
