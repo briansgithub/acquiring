@@ -19,7 +19,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 @Config(sdk = [28, 35])
 class PlaybackFrameRateWindowTest {
     @Test
-    fun windowVotesTheFastestRateAtTheCurrentSizeAndClearsAModeLock() {
+    fun windowVotesTheFastestRateOnlyWhileTheTimelineAnimates() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
             val activity = controller.get()
@@ -38,12 +38,16 @@ class PlaybackFrameRateWindowTest {
                 .putString("timelineFrameRate", "60")
                 .commit()
 
+            // A static screen leaves the rate to the system.
             PlaybackFrameRate.initialize(activity)
-            assertVotesMaximum(activity)
+            assertNoPreference(activity)
             assertNull(
                 activity.getSharedPreferences("display_preferences", Context.MODE_PRIVATE)
                     .getString("timelineFrameRate", null)
             )
+
+            PlaybackFrameRate.setTimelineAnimating(activity, true)
+            assertVotesMaximum(activity)
 
             activity.window.attributes = activity.window.attributes.apply {
                 preferredRefreshRate = 30f
@@ -55,7 +59,11 @@ class PlaybackFrameRateWindowTest {
             controller.recreate()
             PlaybackFrameRate.initialize(controller.get())
             assertVotesMaximum(controller.get())
+
+            PlaybackFrameRate.setTimelineAnimating(controller.get(), false)
+            assertNoPreference(controller.get())
         } finally {
+            PlaybackFrameRate.setTimelineAnimating(controller.get(), false)
             controller.pause().stop().destroy()
         }
     }
@@ -65,6 +73,11 @@ class PlaybackFrameRateWindowTest {
         val display = activity.window.decorView.display ?: activity.windowManager.defaultDisplay
         assertEquals(120f, PlaybackFrameRate.maximumRefreshRate(display), 0f)
         assertEquals(120f, activity.window.attributes.preferredRefreshRate, 0f)
+        assertEquals(0, activity.window.attributes.preferredDisplayModeId)
+    }
+
+    private fun assertNoPreference(activity: Activity) {
+        assertEquals(0f, activity.window.attributes.preferredRefreshRate, 0f)
         assertEquals(0, activity.window.attributes.preferredDisplayModeId)
     }
 
