@@ -382,6 +382,64 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun engine_primesNoMoreThanTheGrownBufferTheTrackGranted() {
+        // The track never grants more than the starting 80 ms, so a buffer grown after an
+        // underrun must stay at what was granted or the next prime overfills a stopped track.
+        val sink = FakeSink(
+            writeDelayMs = 20,
+            grantedBufferFrames = 80,
+            stoppedCapacityFrames = 80,
+            underrunEveryWrite = true
+        )
+        val engine = PlaybackEngine(config(), sampleRate = 1_000) { sink }
+        try {
+            engine.load(simpleTimeline(), continuePlaying = true)
+            awaitPhase(engine, PlaybackPhase.PLAYING)
+            awaitCondition { sink.bufferRequests.any { it > 80 } }
+
+            engine.pause()
+            awaitPhase(engine, PlaybackPhase.PAUSED)
+            engine.play()
+            awaitPhase(engine, PlaybackPhase.PLAYING)
+
+            assertEquals(null, engine.state.value.error)
+        } finally {
+            engine.release()
+        }
+    }
+
+    @Test
+    fun engine_startsATrackThatFillsBeforePrimingFinishes() {
+        // A blocking write to a stopped, full AudioTrack returns 0 rather than waiting.
+        // That was shown as "Playback audio write failed (0)".
+        val sink = FakeSink(stoppedCapacityFrames = 50)
+        val engine = PlaybackEngine(config(), sampleRate = 1_000) { sink }
+        try {
+            engine.load(simpleTimeline(), continuePlaying = true)
+            awaitPhase(engine, PlaybackPhase.PLAYING)
+
+            assertEquals(null, engine.state.value.error)
+            assertTrue(sink.playCalls.get() >= 1)
+        } finally {
+            engine.release()
+        }
+    }
+
+    @Test
+    fun engine_stillReportsATrackThatNeverAcceptsAudio() {
+        val sink = FakeSink(stoppedCapacityFrames = 0, maxWriteFrames = 0)
+        val engine = PlaybackEngine(config(), sampleRate = 1_000) { sink }
+        try {
+            engine.load(simpleTimeline(), continuePlaying = true)
+            awaitPhase(engine, PlaybackPhase.ERROR)
+
+            assertEquals("Playback audio write failed (0)", engine.state.value.error)
+        } finally {
+            engine.release()
+        }
+    }
+
+    @Test
     fun engine_pauseDuringPrimingNeverStartsTheSink() {
         val sink = FakeSink(blockFirstWrite = true)
         val engine = PlaybackEngine(config(), sampleRate = 1_000) { sink }
@@ -603,7 +661,13 @@ class PlaybackEngineTest {
         private val writeDelayMs: Long = 0,
         private val blockAfterPlay: Boolean = false,
         private val blockFirstWrite: Boolean = false,
-        failWithDeadObject: Boolean = false
+        failWithDeadObject: Boolean = false,
+        /** Largest buffer the track grants, whatever size is asked for. */
+        private val grantedBufferFrames: Int = Int.MAX_VALUE,
+        /** Frames a stopped track queues before a blocking write returns 0, as AudioTrack does. */
+        private val stoppedCapacityFrames: Long = Long.MAX_VALUE,
+        /** Reports a new underrun on every write while playing, so the engine grows its buffer. */
+        private val underrunEveryWrite: Boolean = false
     ) : PlaybackAudioSink {
         val writtenFrames = AtomicLong(0)
         val writeCalls = AtomicInteger(0)
@@ -614,10 +678,16 @@ class PlaybackEngineTest {
         @Volatile private var playing = false
         @Volatile private var released = false
         private val playedFrames = AtomicLong(0)
+        private val queuedWhileStopped = AtomicLong(0)
+        private val underruns = AtomicInteger(0)
+        val bufferRequests: MutableList<Int> = java.util.Collections.synchronizedList(mutableListOf())
 
         override val playbackHeadFrames: Long get() = playedFrames.get()
-        override val underrunCount: Int get() = 0
-        override fun setBufferSizeInFrames(frames: Int): Int = frames
+        override val underrunCount: Int get() = underruns.get()
+        override fun setBufferSizeInFrames(frames: Int): Int {
+            bufferRequests += frames
+            return minOf(frames, grantedBufferFrames)
+        }
 
         override fun write(samples: ShortArray, offset: Int, size: Int): Int {
             writeCalls.incrementAndGet()
@@ -628,7 +698,14 @@ class PlaybackEngineTest {
             }
             if (released) return AudioTrack.ERROR_DEAD_OBJECT
             if (writeDelayMs > 0) Thread.sleep(writeDelayMs)
-            val written = minOf(size, maxWriteFrames)
+            var written = minOf(size, maxWriteFrames)
+            if (!playing) {
+                val room = (stoppedCapacityFrames - queuedWhileStopped.get()).coerceAtLeast(0L)
+                written = minOf(written.toLong(), room).toInt()
+                queuedWhileStopped.addAndGet(written.toLong())
+            } else if (underrunEveryWrite) {
+                underruns.incrementAndGet()
+            }
             writtenFrames.addAndGet(written.toLong())
             if (playing && !headHeld) playedFrames.addAndGet(written.toLong())
             return written
@@ -637,6 +714,7 @@ class PlaybackEngineTest {
         override fun play() {
             playCalls.incrementAndGet()
             playing = true
+            queuedWhileStopped.set(0)
         }
 
         override fun pause() {
@@ -645,6 +723,7 @@ class PlaybackEngineTest {
 
         override fun flush() {
             playedFrames.set(0)
+            queuedWhileStopped.set(0)
         }
 
         override fun release() {
