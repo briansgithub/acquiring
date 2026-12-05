@@ -240,19 +240,25 @@ internal class PlaybackPcmRenderer(
     private val sampleRate: Int = AppAudioOutput.sampleRate,
     private val spokenRootDegrees: SpokenRootDegreeClips = SpokenRootDegreeClips()
 ) {
-    private data class ActiveEvent(
-        val event: PlaybackTimelineEvent,
-        val oscillators: List<SynthVoice>,
-        val rootPulses: List<List<SynthVoice>>,
-        val pulsesPerBeat: Int = 0,
-        val pulsesPerChord: Boolean = false,
-        val arpeggiateCycles: Double,
-        var ageFrames: Long = 0,
-        var transitionGain: Double = 1.0,
-        var transitionFramesRemaining: Int = 0,
-        var transitionStep: Double = 0.0,
-        val fadingOut: Boolean = false
-    )
+    // Read for every voice on every sample, so fields are plain JVM fields and voices
+    // live in arrays rather than behind List accessors.
+    private class ActiveEvent(
+        @JvmField val event: PlaybackTimelineEvent,
+        @JvmField val oscillators: Array<SynthVoice>,
+        @JvmField val rootPulses: Array<Array<SynthVoice>>,
+        @JvmField val pulsesPerBeat: Int,
+        @JvmField val pulsesPerChord: Boolean,
+        @JvmField val arpeggiateCycles: Double,
+        @JvmField var transitionGain: Double,
+        @JvmField var transitionFramesRemaining: Int,
+        @JvmField var transitionStep: Double
+    ) {
+        @JvmField val startBeat = event.startBeat
+        @JvmField val endBeat = event.endBeat
+        @JvmField val melody = event.layer == PlaybackAudioLayer.MELODY
+        @JvmField var ageFrames = 0L
+        @JvmField var fadingOut = false
+    }
 
     private data class SpokenNumber(
         val event: PlaybackTimelineEvent,
@@ -355,12 +361,9 @@ internal class PlaybackPcmRenderer(
             }
             activeEvents.filter { !it.fadingOut && it.event.layer in affectedLayers }
                 .forEach { current ->
-                    val replacementIndex = activeEvents.indexOf(current)
-                    activeEvents[replacementIndex] = current.copy(
-                        transitionFramesRemaining = crossfadeFrames,
-                        transitionStep = -current.transitionGain / crossfadeFrames,
-                        fadingOut = true
-                    )
+                    current.transitionFramesRemaining = crossfadeFrames
+                    current.transitionStep = -current.transitionGain / crossfadeFrames
+                    current.fadingOut = true
                 }
             timeline.events
                 .filter { event ->
@@ -399,38 +402,39 @@ internal class PlaybackPcmRenderer(
         val chordStep = (targetChordGain - currentChordGain) / frameCount.coerceAtLeast(1)
         val voiceStep = (targetVoiceGain - currentVoiceGain) / frameCount.coerceAtLeast(1)
 
+        val secondsPerFrame = 1.0 / sampleRate
+        val events = activeEvents
         repeat(frameCount) { frame ->
             val frameBeats = currentBeatsPerFrame
             activateDueEvents(frame, startedEvents)
 
+            val bpm = config.bpm
+            val framesPerBeat = if (bpm > 0.0) 60.0 * sampleRate / bpm else 0.0
+            val playBeat = beat
             var mixed = (renderSpokenNumber(frameBeats) + renderSpokenMode(frameBeats)) * currentVoiceGain
             var activeIndex = 0
-            while (activeIndex < activeEvents.size) {
-                val active = activeEvents[activeIndex]
-                if (beat >= active.event.endBeat) {
-                    activeEvents.removeAt(activeIndex)
+            while (activeIndex < events.size) {
+                val active = events[activeIndex]
+                if (playBeat >= active.endBeat) {
+                    events.removeAt(activeIndex)
                     continue
                 }
-                val remainingBeats = (active.event.endBeat - beat).coerceAtLeast(0.0)
-                val remainingFrames = if (config.bpm > 0.0) {
-                    remainingBeats * 60.0 * sampleRate / config.bpm
+                val age = active.ageFrames
+                val attack = if (age >= ATTACK_FRAMES) 1.0 else age / ATTACK_FRAMES.toDouble()
+                val release = if (bpm > 0.0) {
+                    ((active.endBeat - playBeat) * framesPerBeat / RELEASE_FRAMES).coerceIn(0.0, 1.0)
                 } else {
-                    Double.MAX_VALUE
+                    1.0
                 }
-                val attack = (active.ageFrames / ATTACK_FRAMES.toDouble()).coerceIn(0.0, 1.0)
-                val release = (remainingFrames / RELEASE_FRAMES).coerceIn(0.0, 1.0)
                 val envelope = minOf(attack, release)
-                val elapsedSeconds = active.ageFrames / sampleRate.toDouble()
-                val layerGain = if (active.event.layer == PlaybackAudioLayer.MELODY) {
-                    currentMelodyGain
-                } else {
-                    currentChordGain
-                }
+                val elapsedSeconds = age * secondsPerFrame
+                val layerGain = if (active.melody) currentMelodyGain else currentChordGain
+                val oscillators = active.oscillators
                 val oscillatorSum = if (active.arpeggiateCycles > 0.0) {
-                    val elapsedBeats = (beat - active.event.startBeat).coerceAtLeast(0.0)
+                    val elapsedBeats = (playBeat - active.startBeat).coerceAtLeast(0.0)
                     val slotProgress = arpeggioSlotProgress(
                         elapsedBeats,
-                        active.oscillators.size,
+                        oscillators.size,
                         active.arpeggiateCycles
                     )
                     val slotEnvelope = minOf(
@@ -439,20 +443,18 @@ internal class PlaybackPcmRenderer(
                     )
                     val toneIndex = arpeggioToneIndex(
                         elapsedBeats,
-                        active.oscillators.size,
+                        oscillators.size,
                         active.arpeggiateCycles
                     )
-                    active.oscillators[toneIndex]
-                        .nextSample(envelope * slotEnvelope, elapsedSeconds, arpeggiated = true) *
+                    oscillators[toneIndex]
+                        .nextSample(envelope * slotEnvelope, elapsedSeconds, true) *
                         NOTE_GAIN * slotEnvelope
                 } else {
                     var sum = 0.0
-                    var oscillatorIndex = 0
-                    while (oscillatorIndex < active.oscillators.size) {
-                        sum += active.oscillators[oscillatorIndex]
-                            .nextSample(envelope, elapsedSeconds) * NOTE_GAIN
-                        oscillatorIndex++
+                    for (oscillator in oscillators) {
+                        sum += oscillator.nextSample(envelope, elapsedSeconds, false)
                     }
+                    sum *= NOTE_GAIN
                     if (active.rootPulses.isEmpty()) sum else sum + renderRootPulse(active, envelope)
                 }
                 mixed += oscillatorSum * envelope * active.transitionGain * layerGain
@@ -462,7 +464,7 @@ internal class PlaybackPcmRenderer(
                     active.transitionFramesRemaining--
                     active.transitionGain = (active.transitionGain + active.transitionStep).coerceIn(0.0, 1.0)
                     if (active.fadingOut && active.transitionFramesRemaining == 0) {
-                        activeEvents.removeAt(activeIndex)
+                        events.removeAt(activeIndex)
                         continue
                     }
                 }
@@ -512,9 +514,11 @@ internal class PlaybackPcmRenderer(
         } else {
             0.0
         }
-        return active.rootPulses[index].sumOf { voice ->
-            voice.nextSample(envelope * pulseEnvelope, elapsedSeconds) * NOTE_GAIN * pulseEnvelope
+        var sum = 0.0
+        for (voice in active.rootPulses[index]) {
+            sum += voice.nextSample(envelope * pulseEnvelope, elapsedSeconds, false) * NOTE_GAIN * pulseEnvelope
         }
+        return sum
     }
 
     private fun prepareVoice(event: PlaybackTimelineEvent): ShortArray? {
@@ -741,8 +745,8 @@ internal class PlaybackPcmRenderer(
         }
         if (midiNotes.isEmpty()) return null
 
-        fun voices(notes: List<Int>): List<SynthVoice> = notes.map { midi ->
-            val transposed = midi + config.transpose
+        fun voices(notes: List<Int>): Array<SynthVoice> = Array(notes.size) { index ->
+            val transposed = notes[index] + config.transpose
             val frequency = 440.0 * Math.pow(2.0, (transposed - 69) / 12.0)
             SynthVoice(frequency, config.waveform, sampleRate)
         }
@@ -769,9 +773,9 @@ internal class PlaybackPcmRenderer(
                 Math.ceil((event.endBeat - event.startBeat) * pulseCount - BEAT_EPSILON)
                     .toInt().coerceAtLeast(1)
             }
-            emptyList<SynthVoice>() to List(total) { voices(midiNotes) }
+            emptyArray<SynthVoice>() to Array(total) { voices(midiNotes) }
         } else {
-            voices(midiNotes) to emptyList()
+            voices(midiNotes) to emptyArray()
         }
         return ActiveEvent(
             event = event,
