@@ -42,6 +42,7 @@ internal object PlaybackController {
     private var loadedTimelineIdentity: String? = null
     private var initialized = false
     private var spokenRootDegrees = SpokenRootDegreeClips()
+    @Volatile private var playheadVisible = true
 
     private val mutableState = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = mutableState.asStateFlow()
@@ -145,6 +146,14 @@ internal object PlaybackController {
         }
     }
 
+    /** Whether a screen is drawing the playhead; paces playhead-only updates. */
+    fun setPlayheadVisible(visible: Boolean) {
+        synchronized(lock) {
+            playheadVisible = visible
+            engine?.setPlayheadVisible(visible)
+        }
+    }
+
     fun attachPlayback(owner: Any) {
         synchronized(lock) { activePlaybackOwner = owner }
         mutableOwnerAttached.value = true
@@ -175,6 +184,7 @@ internal object PlaybackController {
             } else {
                 val created = PlaybackEngine(newConfig, spokenRootDegrees = spokenRootDegrees)
                 engine = created
+                created.setPlayheadVisible(playheadVisible)
                 mirror = scope.launch {
                     created.state.collect { mutableState.value = it }
                 }

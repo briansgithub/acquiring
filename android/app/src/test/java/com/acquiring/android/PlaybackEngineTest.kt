@@ -1,6 +1,10 @@
 package com.acquiring.android
 
 import android.media.AudioTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -435,6 +439,41 @@ class PlaybackEngineTest {
 
             assertEquals("Playback audio write failed (0)", engine.state.value.error)
         } finally {
+            engine.release()
+        }
+    }
+
+    @Test
+    fun engine_pacesPlayheadOnlyUpdatesToWhatIsDrawn() {
+        // Each 256-frame block takes ~5 ms here, so unpaced the engine would publish
+        // ~100 playhead samples in each half-second window.
+        val sink = FakeSink(writeDelayMs = 5)
+        val engine = PlaybackEngine(config(), sampleRate = 1_000) { sink }
+        val updates = AtomicInteger(0)
+        val collectors = CoroutineScope(Dispatchers.Unconfined)
+        try {
+            engine.load(simpleTimeline(), continuePlaying = true)
+            awaitPhase(engine, PlaybackPhase.PLAYING)
+            collectors.launch { engine.state.collect { updates.incrementAndGet() } }
+
+            val visibleWritesBefore = sink.writeCalls.get()
+            Thread.sleep(500)
+            val visibleWrites = sink.writeCalls.get() - visibleWritesBefore
+            val visibleUpdates = updates.getAndSet(0)
+
+            engine.setPlayheadVisible(false)
+            Thread.sleep(500)
+            val hiddenUpdates = updates.getAndSet(0)
+
+            assertTrue("visible $visibleUpdates of $visibleWrites blocks", visibleUpdates < visibleWrites / 2)
+            assertTrue("hidden $hiddenUpdates", hiddenUpdates <= 4)
+            assertTrue("visible $visibleUpdates vs hidden $hiddenUpdates", visibleUpdates > hiddenUpdates * 3)
+
+            // A phase change is never held back by the pacing.
+            engine.pause()
+            awaitPhase(engine, PlaybackPhase.PAUSED)
+        } finally {
+            collectors.cancel()
             engine.release()
         }
     }
