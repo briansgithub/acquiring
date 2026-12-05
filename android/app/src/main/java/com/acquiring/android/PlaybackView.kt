@@ -398,16 +398,23 @@ internal fun PlaybackTab(
         }
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
+                // addObserver() replays ON_START for a screen that is already visible.
+                androidx.lifecycle.Lifecycle.Event.ON_START ->
+                    PlaybackController.setPlayheadVisible(true)
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
                     PlaybackController.attachPlayback(playbackOwner)
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> latestHostInactive()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> latestHostInactive()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    PlaybackController.setPlayheadVisible(false)
+                    latestHostInactive()
+                }
                 else -> Unit
             }
         }
         playbackLifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             playbackLifecycleOwner.lifecycle.removeObserver(observer)
+            PlaybackController.setPlayheadVisible(false)
             // The screen is being torn down. If the whole app is already out of the
             // foreground (or its activity is being recreated) background playback
             // keeps going; leaving the Playback screen inside the app still pauses.

@@ -885,6 +885,17 @@ internal class PlaybackEngine(
     private val mutableState = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = mutableState.asStateFlow()
 
+    @Volatile private var playheadIntervalNanos = VISIBLE_PLAYHEAD_INTERVAL_NANOS
+
+    /**
+     * Paces playhead-only updates to what is drawn: often enough for the on-screen
+     * timeline (which projects between samples), rarely while nothing shows it.
+     * Phase, section, completion and error changes are always published at once.
+     */
+    fun setPlayheadVisible(visible: Boolean) {
+        playheadIntervalNanos = if (visible) VISIBLE_PLAYHEAD_INTERVAL_NANOS else HIDDEN_PLAYHEAD_INTERVAL_NANOS
+    }
+
     private val worker = thread(start = true, name = "PlaybackAudio") {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         runWorker()
@@ -1019,6 +1030,7 @@ internal class PlaybackEngine(
         var sink: PlaybackAudioSink? = null
         var playRequested = false
         var sinkStarted = false
+        var lastPlayheadPublishNanos = 0L
         var running = true
         var targetBufferFrames = framesForMs(INITIAL_BUFFER_MS)
         val capacityFrames = framesForMs(MAX_BUFFER_MS)
@@ -1080,9 +1092,7 @@ internal class PlaybackEngine(
             // the section being heard. Publishing the rendered-ahead section instead
             // would pair the next section's id with the previous section's beat.
             val heardPerformanceId = clockSegments.firstOrNull()?.performanceId ?: performanceId
-            // Audio blocks are shorter than a 120 Hz frame, so each one is a new
-            // playhead sample. The display refresh rate is the frame clock.
-            mutableState.value = PlaybackState(
+            val next = PlaybackState(
                 phase = phase,
                 beat = beat,
                 underrunCount = sink?.underrunCount ?: lastUnderrunCount,
@@ -1091,6 +1101,19 @@ internal class PlaybackEngine(
                 transportRevision = activeTransportRevision,
                 performanceId = heardPerformanceId
             )
+            // Every audio block (well over 100 a second) is a new playhead sample, and each
+            // one woke every collector. Only the beat moves between them while playing, so
+            // those are paced; anything else that changed goes out immediately.
+            val previous = mutableState.value
+            val playheadOnly = phase == PlaybackPhase.PLAYING && error == null &&
+                previous.phase == phase && previous.error == null &&
+                previous.completionKey == next.completionKey &&
+                previous.transportRevision == next.transportRevision &&
+                previous.performanceId == next.performanceId
+            val now = System.nanoTime()
+            if (playheadOnly && now - lastPlayheadPublishNanos < playheadIntervalNanos) return
+            lastPlayheadPublishNanos = now
+            mutableState.value = next
         }
 
         fun closeSink() {
@@ -1437,6 +1460,10 @@ internal class PlaybackEngine(
         private const val MAX_BUFFER_MS = 200
         private const val MAX_CLOCK_SEGMENTS = 512
         private const val MAX_STALLED_WRITES = 3
+        /** About 60 samples a second; the timeline projects between them to 120 Hz. */
+        private const val VISIBLE_PLAYHEAD_INTERVAL_NANOS = 16_000_000L
+        /** About 4 a second while hidden; nothing draws the playhead then. */
+        private const val HIDDEN_PLAYHEAD_INTERVAL_NANOS = 250_000_000L
         private const val RELEASE_JOIN_MS = 1_000L
 
         private fun createAndroidSink(capacityFrames: Int, sampleRate: Int): PlaybackAudioSink {
