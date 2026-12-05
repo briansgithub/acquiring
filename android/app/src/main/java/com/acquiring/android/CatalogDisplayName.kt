@@ -9,6 +9,7 @@ object CatalogDisplayName {
     private val legacySlug = Regex("^[a-z0-9]+(?:[-_]+[a-z0-9]+)+$")
     private val slugSeparators = Regex("[-_]+")
     private val entityPattern = Regex("&(#(?:[xX][0-9a-fA-F]+|[0-9]+)|[a-zA-Z]+);")
+    private val whitespaceRun = Regex("\\s+")
     private val posix = Locale.US
 
     private val entities = mapOf(
@@ -44,17 +45,19 @@ object CatalogDisplayName {
 
     fun clean(value: String): String {
         val decoded = Normalizer.normalize(decodeEntities(value), Normalizer.Form.NFC)
-        val mapped = buildString {
-            decoded.codePoints().forEach { code ->
-                val scalar = String(intArrayOf(code), 0, 1)
-                when {
-                    Character.isWhitespace(code) || Character.isSpaceChar(code) -> append(' ')
-                    code < 0x20 || code in 0x7f..0x9f -> Unit
-                    else -> append(scalar)
-                }
+        // Runs once per name for the whole catalog at start-up, so no per-character strings.
+        val mapped = StringBuilder(decoded.length)
+        var index = 0
+        while (index < decoded.length) {
+            val code = decoded.codePointAt(index)
+            index += Character.charCount(code)
+            when {
+                Character.isWhitespace(code) || Character.isSpaceChar(code) -> mapped.append(' ')
+                code < 0x20 || code in 0x7f..0x9f -> Unit
+                else -> mapped.appendCodePoint(code)
             }
         }
-        return mapped.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        return whitespaceRun.split(mapped).filter { it.isNotEmpty() }.joinToString(" ")
     }
 
     private fun decodeEntities(value: String): String {

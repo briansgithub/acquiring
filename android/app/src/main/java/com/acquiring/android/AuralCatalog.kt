@@ -186,10 +186,15 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
     @Synchronized private fun eligibleRankBits(percent: Int): AuralRankEligibility {
         require(percent in 0..100)
         eligibleRanksCache?.takeIf { it.first == percent }?.let { return it.second }
+        // Decide once per run; the suffix array has far more ranks than there are runs,
+        // so looking songs up by name for every rank dominated app start-up.
+        val runEligible = BooleanArray(songByRun.size) { run ->
+            val song = songByRun[run]
+            song in validSongIds && auralMeetsMinimumPopularity(popularity[song]?.score, percent)
+        }
         val eligible = BitSet(suffix.size / 2)
         for (rank in 0 until suffix.size / 2) {
-            val song = songByRun[suffix[rank * 2]]
-            if (song in validSongIds && auralMeetsMinimumPopularity(popularity[song]?.score,percent)) eligible.set(rank)
+            if (runEligible[suffix[rank * 2]]) eligible.set(rank)
         }
         return AuralRankEligibility(eligible).also { eligibleRanksCache = percent to it }
     }
