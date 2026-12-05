@@ -22,7 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Title and subtitle shown on the media notification and lock screen. */
@@ -53,6 +56,32 @@ internal fun mediaServiceMode(
     else -> MediaServiceMode.PAUSED
 }
 
+/** Everything the notification and media session show. */
+internal data class MediaServiceSnapshot(
+    val mode: MediaServiceMode,
+    val nowPlaying: PlaybackNowPlaying
+)
+
+/**
+ * One value per change the notification can show. The engine publishes its playhead
+ * after every audio block (well over 100 times a second); rebuilding the notification
+ * and session for each of those kept the main thread, system_server and System UI busy
+ * for the whole of background playback.
+ */
+internal fun mediaServiceSnapshots(
+    state: Flow<PlaybackState>,
+    backgroundEnabled: Flow<Boolean>,
+    ownerAttached: Flow<Boolean>,
+    nowPlaying: Flow<PlaybackNowPlaying>
+): Flow<MediaServiceSnapshot> = combine(
+    state.map { it.phase }.distinctUntilChanged(),
+    backgroundEnabled,
+    ownerAttached,
+    nowPlaying
+) { phase, enabled, attached, now ->
+    MediaServiceSnapshot(mediaServiceMode(enabled, attached, phase), now)
+}.distinctUntilChanged()
+
 /**
  * Foreground media-playback service. It only publishes the notification and
  * [MediaSession] for the process's one [PlaybackController] engine, so the
@@ -65,7 +94,11 @@ internal class PlaybackMediaService : Service() {
     private var observer: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var inForeground = false
-    private var lastMode = MediaServiceMode.PAUSED
+    // Built once: each PendingIntent lookup is a call into system_server.
+    private val playIntent by lazy { actionIntent(ACTION_PLAY) }
+    private val pauseIntent by lazy { actionIntent(ACTION_PAUSE) }
+    private val stopIntent by lazy { actionIntent(ACTION_STOP) }
+    private val contentIntent by lazy { openAppIntent() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,7 +123,7 @@ internal class PlaybackMediaService : Service() {
                     shutDown()
                 }
             })
-            setSessionActivity(openAppIntent())
+            setSessionActivity(contentIntent)
             isActive = true
         }
     }
@@ -109,8 +142,9 @@ internal class PlaybackMediaService : Service() {
             // startForegroundService() obliges a startForeground() call right away,
             // whatever the transport looks like; the observer below then demotes or
             // stops the service if playback is not actually running.
-            publishSession(playing = true)
-            if (!promote(buildNotification(playing = true))) {
+            val now = PlaybackController.nowPlaying.value
+            publishSession(playing = true, now)
+            if (!promote(buildNotification(playing = true, now))) {
                 shutDown()
                 return START_NOT_STICKY
             }
@@ -118,13 +152,13 @@ internal class PlaybackMediaService : Service() {
         }
         if (observer == null) {
             observer = scope.launch {
-                combine(
+                mediaServiceSnapshots(
                     PlaybackController.state,
                     PlaybackController.backgroundPlayback,
                     PlaybackController.ownerAttached,
                     PlaybackController.nowPlaying
-                ) { _, _, _, _ -> currentMode() }.collect { mode ->
-                    if (mode == MediaServiceMode.STOPPED) shutDown() else render(mode)
+                ).collect { snapshot ->
+                    if (snapshot.mode == MediaServiceMode.STOPPED) shutDown() else render(snapshot)
                 }
             }
         }
@@ -143,17 +177,11 @@ internal class PlaybackMediaService : Service() {
         super.onDestroy()
     }
 
-    private fun currentMode() = mediaServiceMode(
-        backgroundEnabled = PlaybackController.backgroundPlayback.value,
-        ownerAttached = PlaybackController.ownerAttached.value,
-        phase = PlaybackController.state.value.phase
-    )
-
     /** Returns false only when the first foreground promotion was refused. */
-    private fun render(mode: MediaServiceMode): Boolean {
-        val playing = mode == MediaServiceMode.PLAYING
-        publishSession(playing)
-        val notification = buildNotification(playing)
+    private fun render(snapshot: MediaServiceSnapshot): Boolean {
+        val playing = snapshot.mode == MediaServiceMode.PLAYING
+        publishSession(playing, snapshot.nowPlaying)
+        val notification = buildNotification(playing, snapshot.nowPlaying)
         var ok = true
         if (playing) {
             acquireWakeLock()
@@ -167,7 +195,6 @@ internal class PlaybackMediaService : Service() {
             }
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
         }
-        lastMode = mode
         return ok
     }
 
@@ -203,8 +230,7 @@ internal class PlaybackMediaService : Service() {
         stopSelf()
     }
 
-    private fun publishSession(playing: Boolean) {
-        val now = PlaybackController.nowPlaying.value
+    private fun publishSession(playing: Boolean, now: PlaybackNowPlaying) {
         session?.run {
             setMetadata(
                 MediaMetadata.Builder()
@@ -228,27 +254,26 @@ internal class PlaybackMediaService : Service() {
         }
     }
 
-    private fun buildNotification(playing: Boolean): Notification {
-        val now = PlaybackController.nowPlaying.value
+    private fun buildNotification(playing: Boolean, now: PlaybackNowPlaying): Notification {
         val toggle = if (playing) {
             Notification.Action.Builder(
                 Icon.createWithResource(this, R.drawable.ic_notification_pause),
                 getString(R.string.playback_action_pause),
-                actionIntent(ACTION_PAUSE)
+                pauseIntent
             )
         } else {
             Notification.Action.Builder(
                 Icon.createWithResource(this, R.drawable.ic_notification_play),
                 getString(R.string.playback_action_play),
-                actionIntent(ACTION_PLAY)
+                playIntent
             )
         }.build()
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_playback)
             .setContentTitle(now.title.ifBlank { getString(R.string.app_name) })
             .setContentText(now.subtitle)
-            .setContentIntent(openAppIntent())
-            .setDeleteIntent(actionIntent(ACTION_STOP))
+            .setContentIntent(contentIntent)
+            .setDeleteIntent(stopIntent)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
@@ -258,7 +283,7 @@ internal class PlaybackMediaService : Service() {
                 Notification.Action.Builder(
                     Icon.createWithResource(this, R.drawable.ic_notification_stop),
                     getString(R.string.playback_action_stop),
-                    actionIntent(ACTION_STOP)
+                    stopIntent
                 ).build()
             )
             .setStyle(
