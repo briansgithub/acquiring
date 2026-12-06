@@ -1,5 +1,8 @@
 package com.acquiring.android
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,10 +12,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Divider
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -21,15 +30,21 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -60,158 +75,269 @@ internal fun PlaybackScreenHeader(
     backgroundPlayback: Boolean = false,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
+    val homeButtonColors = ButtonDefaults.filledTonalButtonColors(
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    )
+    val homeButtonBorder = BorderStroke(
+        width = 1.dp,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    )
+    val lockBg by animateColorAsState(
+        targetValue = if (useRelativeIonianContext) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "lockBg"
+    )
+    val lockTint by animateColorAsState(
+        targetValue = if (useRelativeIonianContext) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "lockTint"
+    )
+    val monitorBg by animateColorAsState(
+        targetValue = if (isMonitoring) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "monitorBg"
+    )
+    val monitorFg by animateColorAsState(
+        targetValue = if (isMonitoring) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "monitorFg"
+    )
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 8.dp)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(
                 onClick = onBack,
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                modifier = Modifier.align(Alignment.CenterStart).height(48.dp)
-            ) { Text("< Back") }
-
+                contentPadding = PaddingValues(start = 2.dp, end = 8.dp),
+                modifier = Modifier.height(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowLeft,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
-                    text = titleText?.let { "Playback · $it" } ?: "Playback",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Back",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = titleText?.let { "Playback \u00B7 $it" } ?: "Playback",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(start = 64.dp, end = 72.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(enabled = titleText != null) { onTitleClick() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                         .semantics { contentDescription = if (titleText != null) "Playback title" else "Playback" }
                 )
+            }
             BackgroundPlaybackToggle(
                 checked = backgroundPlayback,
                 onCheckedChange = onBackgroundPlaybackChange,
-                modifier = Modifier.align(Alignment.CenterEnd)
+                modifier = Modifier.padding(end = 4.dp)
             )
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onPlayHomeNote,
+                FilledTonalButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPlayHomeNote()
+                    },
                     enabled = keyDisplay != null,
+                    colors = homeButtonColors,
+                    border = if (keyDisplay != null) homeButtonBorder else null,
                     contentPadding = PaddingValues(4.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("PlaybackHomeNote")
                         .semantics { contentDescription = "Play scale degree 1" }
                 ) {
-                    ScaleDegreeText(label = "1\u0302", fontSize = 24.sp)
+                    ScaleDegreeText(label = "1\u0302", fontSize = 22.sp)
                 }
-                Button(
-                    onClick = onPlayHomeChord,
+                FilledTonalButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPlayHomeChord()
+                    },
                     enabled = keyDisplay != null,
+                    colors = homeButtonColors,
+                    border = if (keyDisplay != null) homeButtonBorder else null,
                     contentPadding = PaddingValues(4.dp),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("PlaybackHomeChord")
                         .semantics { contentDescription = "Play home chord" }
                 ) {
-                    RomanNumeralText(display = RomanNumeralDisplay.fromChord("I", null), fontSize = 24.sp)
+                    RomanNumeralText(display = RomanNumeralDisplay.fromChord("I", null), fontSize = 22.sp)
                 }
             }
-            IconButton(
-                onClick = { onLockInMajorChange(!useRelativeIonianContext) },
+            Surface(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onLockInMajorChange(!useRelativeIonianContext)
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = lockBg,
+                border = if (useRelativeIonianContext) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f))
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .size(44.dp)
                     .testTag(PLAYBACK_LOCK_IN_MAJOR_TEST_TAG)
                     .semantics {
                         contentDescription = "Lock in Major"
                         stateDescription = if (useRelativeIonianContext) "On" else "Off"
+                        role = Role.Button
                     }
             ) {
-                Icon(
-                    imageVector = ImageVector.vectorResource(
-                        if (useRelativeIonianContext) {
-                            R.drawable.ic_lock
-                        } else {
-                            R.drawable.ic_lock_open
-                        }
-                    ),
-                    contentDescription = null,
-                    tint = if (useRelativeIonianContext) {
-                        Color.Red
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            keyDisplay?.let { display ->
-                Text(
-                    text = display.label,
-                    textAlign = TextAlign.Center,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = display.color,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).testTag("PlaybackKeySignature").then(
-                        if (display.isLockedToMajor) {
-                            Modifier
-                                .border(1.dp, Color.Red, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        } else {
-                            Modifier
-                        }
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(
+                            if (useRelativeIonianContext) R.drawable.ic_lock else R.drawable.ic_lock_open
+                        ),
+                        contentDescription = null,
+                        tint = lockTint,
+                        modifier = Modifier.size(20.dp)
                     )
-                )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                keyDisplay?.let { display ->
+                    val keyPillBg by animateColorAsState(
+                        targetValue = if (display.isLockedToMajor) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.38f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        animationSpec = tween(durationMillis = 180),
+                        label = "keyPillBg"
+                    )
+                    val keyPillBorder by animateColorAsState(
+                        targetValue = if (display.isLockedToMajor) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                        } else {
+                            display.color.copy(alpha = 0.38f)
+                        },
+                        animationSpec = tween(durationMillis = 180),
+                        label = "keyPillBorder"
+                    )
+                    val keyTextColor by animateColorAsState(
+                        targetValue = display.color,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "keyTextColor"
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = keyPillBg,
+                        border = BorderStroke(width = 1.dp, color = keyPillBorder)
+                    ) {
+                        Text(
+                            text = display.label,
+                            textAlign = TextAlign.Center,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = keyTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("PlaybackKeySignature")
+                        )
+                    }
+                }
             }
             Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 onJumpToPassage?.let { jump ->
                     TextButton(
                         onClick = jump,
                         contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .height(44.dp)
                             .testTag("PlaybackJumpToQuizPassage")
                             .semantics { contentDescription = "Jump to quiz passage" }
-                    ) { Text("Jump") }
+                    ) { Text("Jump", fontWeight = FontWeight.SemiBold) }
                 }
                 Surface(
-                    onClick = onToggleMonitoring,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleMonitoring()
+                    },
                     modifier = Modifier
                         .size(44.dp)
                         .testTag(PLAYBACK_MONITOR_PITCH_TEST_TAG)
                         .semantics {
                             contentDescription = "Pitch monitoring"
                             stateDescription = if (isMonitoring) "On" else "Off"
+                            role = Role.Button
                         },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (isMonitoring) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        Color.Transparent
-                    },
-                    contentColor = if (isMonitoring) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
+                    shape = RoundedCornerShape(10.dp),
+                    color = monitorBg,
+                    contentColor = monitorFg
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
                         Icon(
                             imageVector = ImageVector.vectorResource(R.drawable.ic_mic),
                             contentDescription = null,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -222,10 +348,30 @@ internal fun PlaybackScreenHeader(
                         .testTag(PLAYBACK_HELP_BUTTON_TEST_TAG)
                         .semantics { contentDescription = "Playback help" }
                 ) {
-                    Text("?", style = MaterialTheme.typography.titleMedium)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .border(
+                                width = 1.5.dp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "?",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
+        Divider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        )
     }
 }
 
@@ -247,16 +393,22 @@ internal fun BackgroundPlaybackToggle(
     ) {
         Text(
             text = stringResource(R.string.playback_background_label),
-            fontSize = 9.sp,
-            lineHeight = 10.sp,
+            fontSize = 10.sp,
+            lineHeight = 11.sp,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (checked) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
         )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = Modifier
-                .scale(0.7f)
+                .height(28.dp)
+                .scale(0.72f)
                 .testTag(PLAYBACK_BACKGROUND_TOGGLE_TEST_TAG)
                 .semantics {
                     contentDescription = description

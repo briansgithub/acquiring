@@ -1,5 +1,6 @@
 package com.acquiring.android
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,6 +95,7 @@ internal fun PlaybackMelodyRow(
     functionText: String,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -175,17 +179,39 @@ internal fun PlaybackMelodyRow(
                                     "${intervalState.contentDescription} Double tap to sing it back."
                             }
                             .combinedClickable(
-                                onClick = { onPlayInterval(intervalState) },
-                                onDoubleClick = { onSingInterval(intervalState) }
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPlayInterval(intervalState)
+                                },
+                                onDoubleClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSingInterval(intervalState)
+                                }
                             ),
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+                        )
                     ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Interval",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.72f),
+                                maxLines = 1
+                            )
                             Text(
                                 text = intervalState.interval.shorthand,
-                                fontSize = 32.sp,
+                                fontSize = 30.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1
@@ -222,10 +248,8 @@ private fun RowScope.MelodyPairSlot(
         contentAlignment = alignment
     ) {
         if (card != null) {
-            val title = when (card.role) {
-                MelodyPitchCardRole.PREVIOUS -> "prior"
-                MelodyPitchCardRole.CURRENT -> "current"
-            }
+            val isPrior = card.role == MelodyPitchCardRole.PREVIOUS
+            val title = if (isPrior) "prior" else "current"
             MelodyDegreeCard(
                 label = card.scaleDegreeLabel,
                 description = listOfNotNull(
@@ -234,7 +258,8 @@ private fun RowScope.MelodyPairSlot(
                 ).joinToString(" "),
                 height = PLAYBACK_MELODY_PAIR_CARD_HEIGHT,
                 onClick = { onPlayPitch(card.pitch) },
-                onDoubleClick = { onSingPitch(card.pitch, card.scaleDegreeLabel) }
+                onDoubleClick = { onSingPitch(card.pitch, card.scaleDegreeLabel) },
+                isPrior = isPrior
             )
         } else {
             PlaybackEmptyCardSlot(fixedHeight = PLAYBACK_MELODY_PAIR_CARD_HEIGHT)
@@ -253,17 +278,44 @@ private fun MelodyDegreeCard(
     modifier: Modifier = Modifier,
     title: String? = null,
     functionText: String? = null,
-    functionColor: Color = Color.Unspecified
+    functionColor: Color = Color.Unspecified,
+    isPrior: Boolean = false
 ) {
+    val haptics = LocalHapticFeedback.current
+    val containerColor = if (isPrior) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val contentColor = if (isPrior) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val border = if (isPrior) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+    } else {
+        null
+    }
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
             .semantics { contentDescription = description }
-            .combinedClickable(onClick = onClick, onDoubleClick = onDoubleClick),
+            .combinedClickable(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onDoubleClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDoubleClick()
+                }
+            ),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary
+        color = containerColor,
+        contentColor = contentColor,
+        border = border
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -274,6 +326,7 @@ private fun MelodyDegreeCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.82f),
                     maxLines = 1,
                     textAlign = TextAlign.Center
                 )
@@ -284,7 +337,7 @@ private fun MelodyDegreeCard(
                     fontSize = if (height >= PLAYBACK_MELODY_INTERVAL_CARD_HEIGHT) 32.sp else 22.sp,
                     minFontSize = 11.sp,
                     modifier = Modifier.fillMaxWidth().weight(1f),
-                    color = MaterialTheme.colorScheme.onPrimary
+                    color = contentColor
                 )
             }
             if (!functionText.isNullOrEmpty()) {

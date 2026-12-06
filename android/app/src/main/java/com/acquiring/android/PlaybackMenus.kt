@@ -1,105 +1,68 @@
 package com.acquiring.android
 
-import android.content.Context
-import android.content.Intent
-import android.content.ActivityNotFoundException
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuBoxScope
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusTarget
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.TextAlign
-
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.exponentialDecay
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.input.pointer.util.addPointerInputChange
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
-import androidx.room.Room
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.*
-import kotlin.math.min
-import kotlin.math.roundToInt
-
 
 internal class InertiaBoundaryReachedException : Exception()
 
@@ -141,7 +104,7 @@ private fun Modifier.dropdownScrollbar(
 }
 
 /** Row height for the transpose menu's single-number entries. */
-private val PLAYBACK_TRANSPOSE_ITEM_HEIGHT = 32.dp
+private val PLAYBACK_TRANSPOSE_ITEM_HEIGHT = 38.dp
 internal const val PLAYBACK_INSTRUMENT_BUTTON_TEST_TAG = "PlaybackInstrumentButton"
 internal const val PLAYBACK_TRANSPOSE_BUTTON_TEST_TAG = "PlaybackTransposeButton"
 internal val PLAYBACK_TRANSPOSE_RANGE = -12..12
@@ -168,51 +131,94 @@ internal fun PlaybackInstrumentMenu(
                 },
             shape = RoundedCornerShape(PLAYBACK_TRANSPORT_CORNER),
             color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = playbackTransportOutline()
         ) {
+            val iconColor = LocalContentColor.current
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(PLAYBACK_TRANSPORT_CONTROL)
             ) {
-                Text(
-                    text = "🎷",
-                    fontSize = 20.sp,
-                    lineHeight = 20.sp
-                )
+                Canvas(modifier = Modifier.size(20.dp)) {
+                    val strokeWidth = size.minDimension * 0.105f
+                    val headRadiusX = size.width * 0.16f
+                    val headRadiusY = size.height * 0.125f
+                    drawOval(
+                        color = iconColor,
+                        topLeft = Offset(size.width * 0.10f, size.height * 0.66f),
+                        size = Size(headRadiusX * 2f, headRadiusY * 2f)
+                    )
+                    drawOval(
+                        color = iconColor,
+                        topLeft = Offset(size.width * 0.56f, size.height * 0.56f),
+                        size = Size(headRadiusX * 2f, headRadiusY * 2f)
+                    )
+                    val stems = Path().apply {
+                        moveTo(size.width * 0.40f, size.height * 0.76f)
+                        lineTo(size.width * 0.40f, size.height * 0.22f)
+                        lineTo(size.width * 0.86f, size.height * 0.12f)
+                        lineTo(size.width * 0.86f, size.height * 0.66f)
+                    }
+                    drawPath(
+                        path = stems,
+                        color = iconColor,
+                        style = Stroke(
+                            width = strokeWidth,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
             }
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.width(220.dp)
+            modifier = Modifier.width(232.dp)
         ) {
-            AudioEngine.Waveform.entries.groupBy(AudioEngine.Waveform::categoryName)
-                .forEach { (category, instruments) ->
-                    Text(
-                        text = category,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            .semantics { heading() }
+            val grouped = AudioEngine.Waveform.entries.groupBy(AudioEngine.Waveform::categoryName).entries.toList()
+            grouped.forEachIndexed { groupIndex, (category, instruments) ->
+                if (groupIndex > 0) {
+                    Divider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                     )
-                    instruments.forEach { instrument ->
-                        DropdownMenuItem(
-                            text = { Text(instrument.displayName, maxLines = 1) },
-                            leadingIcon = {
-                                RadioButton(
-                                    selected = instrument == selectedInstrument,
-                                    onClick = null
-                                )
-                            },
-                            onClick = {
-                                onInstrumentSelected(instrument)
-                                expanded = false
-                            },
-                            modifier = Modifier.testTag("PlaybackInstrument-${instrument.name}")
-                        )
-                    }
                 }
+                Text(
+                    text = category,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .semantics { heading() }
+                )
+                instruments.forEach { instrument ->
+                    val isSelected = instrument == selectedInstrument
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = instrument.displayName,
+                                maxLines = 1,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            RadioButton(selected = isSelected, onClick = null)
+                        },
+                        onClick = {
+                            onInstrumentSelected(instrument)
+                            expanded = false
+                        },
+                        modifier = Modifier.testTag("PlaybackInstrument-${instrument.name}")
+                    )
+                }
+            }
         }
     }
 }
@@ -222,15 +228,30 @@ internal fun PlaybackInstrumentMenu(
 internal fun PlaybackTransposeMenu(
     transpose: Int,
     onTransposeSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier.width(PLAYBACK_TRANSPORT_SELECTOR)
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val transposeText = if (transpose > 0) "+$transpose" else "$transpose"
+    val isTransposed = transpose != 0
+    val containerColor by animateColorAsState(
+        targetValue = if (isTransposed) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "transposeBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isTransposed) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "transposeFg"
+    )
 
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { expanded = !expanded },
-        modifier = modifier.width(PLAYBACK_TRANSPORT_SELECTOR)
+        modifier = modifier
     ) {
         Surface(
             modifier = Modifier
@@ -244,19 +265,31 @@ internal fun PlaybackTransposeMenu(
                     role = Role.Button
                 },
             shape = RoundedCornerShape(PLAYBACK_TRANSPORT_CORNER),
-            color = Color.Transparent,
-            border = playbackTransportOutline()
+            color = containerColor,
+            contentColor = contentColor,
+            border = if (isTransposed) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+            } else {
+                playbackTransportOutline()
+            }
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Text("Transpose", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 Text(
-                    transposeText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
+                    text = "Transpose",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalContentColor.current.copy(alpha = 0.78f),
+                    maxLines = 1
+                )
+                Text(
+                    text = transposeText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -266,13 +299,33 @@ internal fun PlaybackTransposeMenu(
             centerScrollOnExpand = true
         ) {
             PLAYBACK_TRANSPOSE_RANGE.forEach { option ->
+                val isSelected = option == transpose
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = if (option > 0) "+$option" else "$option",
                             modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Center
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = if (isSelected || option == 0) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
                     },
                     onClick = {
                         // 0 is the written key; tapping it always resets transpose.
@@ -281,6 +334,13 @@ internal fun PlaybackTransposeMenu(
                     },
                     modifier = Modifier
                         .height(PLAYBACK_TRANSPOSE_ITEM_HEIGHT)
+                        .background(
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
                         .testTag("PlaybackTranspose-$option"),
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 )
@@ -321,7 +381,7 @@ internal fun ExposedDropdownMenuBoxScope.ExposedDropdownMenuWithScrollbar(
     }
 
     val maximumMenuHeight = (
-        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.45f
+        LocalConfiguration.current.screenHeightDp * 0.45f
     ).dp.coerceIn(200.dp, 400.dp)
     ExposedDropdownMenu(
         expanded = expanded,

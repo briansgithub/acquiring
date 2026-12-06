@@ -1,5 +1,7 @@
 package com.acquiring.android
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -14,15 +16,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -36,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -71,15 +79,30 @@ internal fun PlaybackDial(
     ringLabels: List<String> = emptyList(),
     onTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    defaultValue: Float? = null,
+    bipolarFromDefault: Boolean = false
 ) {
+    val haptics = LocalHapticFeedback.current
     val primary = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    val track = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)
+    val track = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.20f)
     val knob = MaterialTheme.colorScheme.surfaceVariant
     val knobHighlight = MaterialTheme.colorScheme.surface
-    val endpointColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+    val endpointColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
     val rangeSize = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val fraction = ((value - valueRange.start) / rangeSize).coerceIn(0f, 1f)
+    val defaultFraction = defaultValue?.let { ((it - valueRange.start) / rangeSize).coerceIn(0f, 1f) }
+    val isModified = defaultValue != null && abs(value - defaultValue) > rangeSize * 0.002f
+    val knobBorderColor by animateColorAsState(
+        targetValue = if (enabled && isModified) {
+            primary.copy(alpha = 0.50f)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "dialBorder"
+    )
+    val detentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f)
     val semanticsSteps = steps.coerceAtLeast(0)
     // A pair marks the two ends of the sweep. Longer lists stay off the dial;
     // the center readout is the current step.
@@ -92,6 +115,11 @@ internal fun PlaybackDial(
         val snapped = ((bounded - valueRange.start) / rangeSize * intervals).roundToInt()
         return valueRange.start + snapped / intervals * rangeSize
     }
+
+    val latestFraction by rememberUpdatedState(fraction)
+    val latestValue by rememberUpdatedState(value)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnTap by rememberUpdatedState(onTap)
 
     Column(
         modifier = modifier.alpha(if (enabled) 1f else 0.38f),
@@ -109,7 +137,7 @@ internal fun PlaybackDial(
                     )
                     if (enabled) {
                         setProgress { requested ->
-                            onValueChange(snap(requested))
+                            latestOnValueChange(snap(requested))
                             true
                         }
                     } else {
@@ -123,48 +151,69 @@ internal fun PlaybackDial(
                             indication = null,
                             onClickLabel = "Reset $label",
                             role = Role.Button,
-                            onClick = onTap
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnTap?.invoke()
+                            }
                         )
                     } else {
                         Modifier
                     }
                 )
-                .pointerInput(enabled, valueRange, semanticsSteps) {
+                .pointerInput(enabled, valueRange, semanticsSteps, defaultValue) {
                     if (!enabled) return@pointerInput
+                    // DAW-style relative drag: vertical up or horizontal right increases value
+                    // without jumping when a thumb crosses the knob center.
+                    val dragTravelPx = 150.dp.toPx()
+                    var dragFraction = 0f
+                    var lastEmitted = 0f
                     detectDragGestures(
-                        onDragStart = { position ->
-                            val dialCenter = Offset(size.width / 2f, size.height / 2f)
-                            val raw = valueRange.start +
-                                dialFractionForPosition(position, dialCenter) * rangeSize
-                            onValueChange(snap(raw))
+                        onDragStart = {
+                            dragFraction = latestFraction
+                            lastEmitted = latestValue
                         },
-                        onDrag = { change, _ ->
+                        onDrag = { change, dragAmount ->
                             change.consume()
-                            val dialCenter = Offset(size.width / 2f, size.height / 2f)
-                            val raw = valueRange.start +
-                                dialFractionForPosition(change.position, dialCenter) * rangeSize
-                            onValueChange(snap(raw))
+                            val deltaFraction = (dragAmount.x - dragAmount.y) / dragTravelPx
+                            dragFraction = (dragFraction + deltaFraction).coerceIn(0f, 1f)
+                            val raw = valueRange.start + dragFraction * rangeSize
+                            val snapped = snap(raw)
+                            if (snapped != lastEmitted) {
+                                val hitDetent = defaultValue != null &&
+                                    abs(snapped - defaultValue) <= rangeSize * 0.002f &&
+                                    abs(lastEmitted - defaultValue) > rangeSize * 0.002f
+                                val coarseDiscrete = semanticsSteps in 1..12
+                                if (hitDetent || coarseDiscrete) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                lastEmitted = snapped
+                                latestOnValueChange(snapped)
+                            }
                         }
                     )
                 },
             contentAlignment = Alignment.Center
         ) {
-            Canvas(
-                modifier = Modifier.size(100.dp)
-            ) {
-                val stroke = 4.dp.toPx()
-                val dialRadius = 30.dp.toPx()
-                val arcRadius = 34.dp.toPx()
+            Canvas(modifier = Modifier.size(100.dp)) {
+                val stroke = 4.5.dp.toPx()
+                val dialRadius = 29.dp.toPx()
+                val arcRadius = 36.dp.toPx()
                 val arcSize = Size(arcRadius * 2f, arcRadius * 2f)
                 val arcTopLeft = Offset(center.x - arcRadius, center.y - arcRadius)
 
                 drawCircle(
-                    color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.18f),
+                    color = Color.Black.copy(alpha = 0.22f),
                     radius = dialRadius,
-                    center = center + Offset(0f, 2.dp.toPx())
+                    center = center + Offset(0f, 2.5.dp.toPx())
                 )
                 drawCircle(knob, radius = dialRadius)
-                drawCircle(knobHighlight.copy(alpha = 0.35f), radius = dialRadius * 0.76f)
+                drawCircle(knobHighlight.copy(alpha = 0.42f), radius = dialRadius * 0.78f)
+                drawCircle(
+                    color = knobBorderColor,
+                    radius = dialRadius,
+                    style = Stroke(width = 1.25.dp.toPx())
+                )
+
                 drawArc(
                     color = track,
                     startAngle = PLAYBACK_DIAL_START_ANGLE,
@@ -172,25 +221,63 @@ internal fun PlaybackDial(
                     useCenter = false,
                     topLeft = arcTopLeft,
                     size = arcSize,
-                    style = Stroke(width = stroke)
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
                 )
-                drawArc(
-                    color = primary,
-                    startAngle = PLAYBACK_DIAL_START_ANGLE,
-                    sweepAngle = PLAYBACK_DIAL_SWEEP_ANGLE * fraction,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = Stroke(width = stroke)
-                )
+
+                if (bipolarFromDefault && defaultFraction != null) {
+                    val delta = fraction - defaultFraction
+                    if (abs(delta) > 0.001f) {
+                        val originAngle = PLAYBACK_DIAL_START_ANGLE + PLAYBACK_DIAL_SWEEP_ANGLE * defaultFraction
+                        drawArc(
+                            color = primary,
+                            startAngle = originAngle,
+                            sweepAngle = PLAYBACK_DIAL_SWEEP_ANGLE * delta,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                    }
+                } else if (fraction > 0.001f) {
+                    drawArc(
+                        color = primary,
+                        startAngle = PLAYBACK_DIAL_START_ANGLE,
+                        sweepAngle = PLAYBACK_DIAL_SWEEP_ANGLE * fraction,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                }
+
+                if (defaultFraction != null) {
+                    val detentAngle = Math.toRadians(
+                        (PLAYBACK_DIAL_START_ANGLE + PLAYBACK_DIAL_SWEEP_ANGLE * defaultFraction).toDouble()
+                    )
+                    val tickInner = arcRadius + 3.dp.toPx()
+                    val tickOuter = arcRadius + 6.5.dp.toPx()
+                    drawLine(
+                        color = if (!isModified && enabled) primary.copy(alpha = 0.85f) else detentColor,
+                        start = Offset(
+                            center.x + tickInner * cos(detentAngle).toFloat(),
+                            center.y + tickInner * sin(detentAngle).toFloat()
+                        ),
+                        end = Offset(
+                            center.x + tickOuter * cos(detentAngle).toFloat(),
+                            center.y + tickOuter * sin(detentAngle).toFloat()
+                        ),
+                        strokeWidth = 1.6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
 
                 val angle = Math.toRadians(
                     (PLAYBACK_DIAL_START_ANGLE + PLAYBACK_DIAL_SWEEP_ANGLE * fraction).toDouble()
                 )
-                val indicatorRadius = dialRadius * 0.70f
+                val indicatorRadius = dialRadius * 0.73f
                 drawCircle(
                     color = primary,
-                    radius = stroke * 0.8f,
+                    radius = 3.dp.toPx(),
                     center = Offset(
                         center.x + indicatorRadius * cos(angle).toFloat(),
                         center.y + indicatorRadius * sin(angle).toFloat()
@@ -198,19 +285,18 @@ internal fun PlaybackDial(
                 )
             }
             if (endpoints.size == 2) {
-                DialEndpointLabel(endpoints[0], PLAYBACK_DIAL_START_ANGLE, endpointColor)
-                DialEndpointLabel(
-                    endpoints[1],
-                    PLAYBACK_DIAL_START_ANGLE + PLAYBACK_DIAL_SWEEP_ANGLE,
-                    endpointColor
-                )
+                DialEndpointLabel(endpoints[0], 122f, endpointColor)
+                DialEndpointLabel(endpoints[1], 58f, endpointColor)
             }
             Text(
                 text = valueLabel,
                 modifier = Modifier.align(Alignment.Center).clearAndSetSemantics {},
-                color = primary,
-                fontWeight = FontWeight.Bold,
-                fontSize = dialReadoutSize(valueLabel),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = dialReadoutSize(valueLabel),
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else primary,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false
@@ -223,7 +309,7 @@ internal fun PlaybackDial(
                 .padding(top = 2.dp)
                 .clearAndSetSemantics {},
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium.copy(lineHeight = 14.sp),
             textAlign = TextAlign.Center,
             maxLines = 2
         )
@@ -237,7 +323,7 @@ private fun BoxScope.DialEndpointLabel(text: String, angleDegrees: Float, color:
         modifier = Modifier
             .align(Alignment.Center)
             .offset {
-                val radius = 46.dp.toPx()
+                val radius = 43.dp.toPx()
                 val angle = Math.toRadians(angleDegrees.toDouble())
                 IntOffset(
                     (radius * cos(angle)).roundToInt(),
@@ -246,7 +332,8 @@ private fun BoxScope.DialEndpointLabel(text: String, angleDegrees: Float, color:
             }
             .clearAndSetSemantics {},
         color = color,
-        fontSize = 11.sp,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
         textAlign = TextAlign.Center,
         maxLines = 1,
         softWrap = false
@@ -254,7 +341,7 @@ private fun BoxScope.DialEndpointLabel(text: String, angleDegrees: Float, color:
 }
 
 private fun dialReadoutSize(valueLabel: String) = when {
-    valueLabel.length <= 4 -> 16.sp
+    valueLabel.length <= 4 -> 15.sp
     valueLabel.length <= 6 -> 13.sp
     else -> 11.sp
 }

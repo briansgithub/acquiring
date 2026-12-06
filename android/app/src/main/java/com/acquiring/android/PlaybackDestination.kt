@@ -6,18 +6,27 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,11 +35,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
@@ -194,169 +205,253 @@ internal fun PlaybackDestination(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag(PLAYBACK_SCREEN_TEST_TAG)
-    ) {
-        PlaybackScreenHeader(
-            titleText = playbackTitleText.takeUnless { isSimpleMode },
-            onBack = onBack,
-            onTitleClick = { showTitleSheet = true },
-            useRelativeIonianContext = useRelativeIonianContext,
-            onLockInMajorChange = onLockInMajorChange,
-            keyDisplay = playbackKeyDisplay,
-            onPlayHomeNote = { homeNoteAction[0]() },
-            onPlayHomeChord = { homeChordAction[0]() },
-            isMonitoring = isPersistentMonitoring,
-            onToggleMonitoring = { persistentToggle[0]() },
-            onJumpToPassage = initialPassage?.let { passage ->
-                { PlaybackController.seek(passage.first, resume = false) }
-            },
-            onShowHelp = { showPlaybackHelp = true },
-            backgroundPlayback = backgroundPlayback,
-            onBackgroundPlaybackChange = onBackgroundPlaybackChange
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(PLAYBACK_SCREEN_TEST_TAG)
+        ) {
+            PlaybackScreenHeader(
+                titleText = playbackTitleText.takeUnless { isSimpleMode },
+                onBack = onBack,
+                onTitleClick = { showTitleSheet = true },
+                useRelativeIonianContext = useRelativeIonianContext,
+                onLockInMajorChange = onLockInMajorChange,
+                keyDisplay = playbackKeyDisplay,
+                onPlayHomeNote = { homeNoteAction[0]() },
+                onPlayHomeChord = { homeChordAction[0]() },
+                isMonitoring = isPersistentMonitoring,
+                onToggleMonitoring = { persistentToggle[0]() },
+                onJumpToPassage = initialPassage?.let { passage ->
+                    { PlaybackController.seek(passage.first, resume = false) }
+                },
+                onShowHelp = { showPlaybackHelp = true },
+                backgroundPlayback = backgroundPlayback,
+                onBackgroundPlaybackChange = onBackgroundPlaybackChange
+            )
 
-        PlaybackTab(
-            playOnceKey = playOnceKey,
-            autoStart = autoStart || continueIntoNextSection,
-            onSectionComplete = onSectionComplete,
-            section = selectedSection,
-            facts = selectedFacts,
-            sectionContinuation = sectionContinuation,
-            onEnginePerformance = { performanceId ->
-                val prefix = "${song.slug}:"
-                if (performanceId.startsWith(prefix)) {
-                    val sectionId = performanceId.removePrefix(prefix)
-                    if (sectionId != selectedSectionKey && sections.containsKey(sectionId)) {
-                        onSectionChange(sectionId)
+            PlaybackTab(
+                playOnceKey = playOnceKey,
+                autoStart = autoStart || continueIntoNextSection,
+                onSectionComplete = onSectionComplete,
+                section = selectedSection,
+                facts = selectedFacts,
+                sectionContinuation = sectionContinuation,
+                onEnginePerformance = { performanceId ->
+                    val prefix = "${song.slug}:"
+                    if (performanceId.startsWith(prefix)) {
+                        val sectionId = performanceId.removePrefix(prefix)
+                        if (sectionId != selectedSectionKey && sections.containsKey(sectionId)) {
+                            onSectionChange(sectionId)
+                        }
                     }
+                },
+                initialPassage = initialPassage,
+                isSimpleMode = isSimpleMode,
+                onSimpleModeChange = { isSimpleMode = it },
+                useRelativeIonianContext = useRelativeIonianContext,
+                songIonianKey = songIonianKey,
+                currentWaveform = currentWaveform,
+                onWaveformChange = onWaveformChange,
+                onKeyDisplayChange = { playbackKeyDisplay = it },
+                onHomeReferenceActions = { note, chord ->
+                    homeNoteAction[0] = note
+                    homeChordAction[0] = chord
+                },
+                globalTranspose = globalTranspose,
+                tempoPercent = playbackTempoPercent,
+                onTempoPercentChange = onPlaybackTempoPercentChange,
+                arpeggioOptionIndex = playbackArpeggioOptionIndex,
+                onArpeggioOptionIndexChange = onPlaybackArpeggioOptionIndexChange,
+                rootDegreeCue = rootDegreeCue,
+                onRootDegreeCueChange = onRootDegreeCueChange,
+                voiceVolume = voiceVolume,
+                loopSection = loopSection,
+                melodyChordBalance = melodyChordBalance,
+                onMelodyChordBalanceChange = onMelodyChordBalanceChange,
+                onSectionFinished = {
+                    val next = nextSectionInSongOrder(
+                        sectionsInSongOrder.map { it.key },
+                        selectedSectionKey.orEmpty()
+                    )
+                    if (next == null || next == selectedSectionKey) {
+                        PlaybackController.play()
+                    } else {
+                        continueIntoNextSection = true
+                        onSectionChange(next)
+                    }
+                },
+                onAutoStartConsumed = { continueIntoNextSection = false },
+                onSingingTargetsRequested = onSingingTargetsRequested,
+                octaveOffset = octaveOffset,
+                sessionKey = playbackSessionKey ?: "${song.slug}:${selectedSectionKey.orEmpty()}",
+                persistentPitchSource = persistentPitchSource,
+                modifier = Modifier.weight(1f),
+                onTransportActions = { playing, enabled, play, reset ->
+                    playAction[0] = play
+                    resetAction[0] = reset
+                    if (isPlaying != playing) isPlaying = playing
+                    if (playEnabled != enabled) playEnabled = enabled
+                },
+                onPersistentPracticeActions = { active, toggle, stop ->
+                    persistentToggle[0] = toggle
+                    persistentStop[0] = stop
+                    if (isPersistentMonitoring != active) isPersistentMonitoring = active
                 }
-            },
-            initialPassage = initialPassage,
-            isSimpleMode = isSimpleMode,
-            onSimpleModeChange = { isSimpleMode = it },
-            useRelativeIonianContext = useRelativeIonianContext,
-            songIonianKey = songIonianKey,
-            currentWaveform = currentWaveform,
-            onWaveformChange = onWaveformChange,
-            onKeyDisplayChange = { playbackKeyDisplay = it },
-            onHomeReferenceActions = { note, chord ->
-                homeNoteAction[0] = note
-                homeChordAction[0] = chord
-            },
-            globalTranspose = globalTranspose,
-            tempoPercent = playbackTempoPercent,
-            onTempoPercentChange = onPlaybackTempoPercentChange,
-            arpeggioOptionIndex = playbackArpeggioOptionIndex,
-            onArpeggioOptionIndexChange = onPlaybackArpeggioOptionIndexChange,
-            rootDegreeCue = rootDegreeCue,
-            onRootDegreeCueChange = onRootDegreeCueChange,
-            voiceVolume = voiceVolume,
-            loopSection = loopSection,
-            melodyChordBalance = melodyChordBalance,
-            onMelodyChordBalanceChange = onMelodyChordBalanceChange,
-            onSectionFinished = {
-                val next = nextSectionInSongOrder(
-                    sectionsInSongOrder.map { it.key },
-                    selectedSectionKey.orEmpty()
-                )
-                if (next == null || next == selectedSectionKey) {
-                    PlaybackController.play()
-                } else {
-                    continueIntoNextSection = true
-                    onSectionChange(next)
-                }
-            },
-            onAutoStartConsumed = { continueIntoNextSection = false },
-            onSingingTargetsRequested = onSingingTargetsRequested,
-            octaveOffset = octaveOffset,
-            sessionKey = playbackSessionKey ?: "${song.slug}:${selectedSectionKey.orEmpty()}",
-            persistentPitchSource = persistentPitchSource,
-            modifier = Modifier.weight(1f),
-            onTransportActions = { playing, enabled, play, reset ->
-                playAction[0] = play
-                resetAction[0] = reset
-                if (isPlaying != playing) isPlaying = playing
-                if (playEnabled != enabled) playEnabled = enabled
-            },
-            onPersistentPracticeActions = { active, toggle, stop ->
-                persistentToggle[0] = toggle
-                persistentStop[0] = stop
-                if (isPersistentMonitoring != active) isPersistentMonitoring = active
-            }
-        )
+            )
 
-        PlaybackTransportBar(
-            showSecondaryRow = !singingDockExpanded,
-            isFavorite = isFavorite,
-            onToggleFavorite = onToggleFavorite,
-            currentWaveform = currentWaveform,
-            onWaveformChange = onWaveformChange,
-            transpose = globalTranspose,
-            onTransposeChange = onTransposeChange,
-            onReset = { resetAction[0]() },
-            resetEnabled = true,
-            isPlaying = isPlaying,
-            playEnabled = playEnabled,
-            onPlay = { playAction[0]() },
-            onShowSongInfo = onShowSongInfo,
-            isSimpleMode = isSimpleMode,
-            onSimpleModeChange = { isSimpleMode = it },
-            sectionOptions = sectionsInSongOrder.map { it.key to it.value.safeSectionName },
-            selectedSectionId = selectedSectionKey.orEmpty(),
-            selectedSectionLabel = selectedSection.safeSectionName,
-            onSectionChange = onSectionChange,
-            rootDegreeCue = rootDegreeCue,
-            onRootDegreeCueChange = onRootDegreeCueChange,
-            voiceVolume = voiceVolume,
-            onVoiceVolumeChange = onVoiceVolumeChange,
-            loopSection = loopSection,
-            onLoopSectionChange = { onLoopSectionChange(it) },
-            onPreviousSong = onPreviousSong,
-            onNextSong = onNextSong,
-            previousSongEnabled = previousSongEnabled,
-            nextSongEnabled = nextSongEnabled
-        )
-    }
+            PlaybackTransportBar(
+                showSecondaryRow = !singingDockExpanded,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite,
+                currentWaveform = currentWaveform,
+                onWaveformChange = onWaveformChange,
+                transpose = globalTranspose,
+                onTransposeChange = onTransposeChange,
+                onReset = { resetAction[0]() },
+                resetEnabled = true,
+                isPlaying = isPlaying,
+                playEnabled = playEnabled,
+                onPlay = { playAction[0]() },
+                onShowSongInfo = onShowSongInfo,
+                isSimpleMode = isSimpleMode,
+                onSimpleModeChange = { isSimpleMode = it },
+                sectionOptions = sectionsInSongOrder.map { it.key to it.value.safeSectionName },
+                selectedSectionId = selectedSectionKey.orEmpty(),
+                selectedSectionLabel = selectedSection.safeSectionName,
+                onSectionChange = onSectionChange,
+                rootDegreeCue = rootDegreeCue,
+                onRootDegreeCueChange = onRootDegreeCueChange,
+                voiceVolume = voiceVolume,
+                onVoiceVolumeChange = onVoiceVolumeChange,
+                loopSection = loopSection,
+                onLoopSectionChange = { onLoopSectionChange(it) },
+                onPreviousSong = onPreviousSong,
+                onNextSong = onNextSong,
+                previousSongEnabled = previousSongEnabled,
+                nextSongEnabled = nextSongEnabled
+            )
+        }
         if (showPlaybackHelp) {
-            Surface(
-                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f))
                     .clickable { showPlaybackHelp = false }
                     .semantics { contentDescription = "Playback help overlay" }
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Column(modifier = Modifier.padding(24.dp)) {
-                    Text("Playback help", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "Tap a card to hear it. Double-tap to sing it back. Use the microphone button for live pitch practice.",
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                    Text(
-                        "The singing dock’s octave offset moves targets only. Expand the dock from its handle without starting the microphone.",
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Text(
-                        "Tap anywhere to dismiss without activating a control.",
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 360.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Playback help",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        PlaybackHelpTip(
+                            heading = "Cards & live pitch",
+                            body = "Tap a card to hear it. Double-tap to sing it back. Use the microphone button for live pitch practice."
+                        )
+                        PlaybackHelpTip(
+                            heading = "Dials & timeline",
+                            body = "Drag dials vertically or horizontally for fine adjustments, or tap a dial to reset it. Swipe the timeline to scrub."
+                        )
+                        PlaybackHelpTip(
+                            heading = "Singing dock",
+                            body = "The singing dock\u2019s octave offset moves targets only. Expand the dock from its handle without starting the microphone."
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Tap anywhere to dismiss without activating a control.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
         if (showTitleSheet) {
             ModalBottomSheet(onDismissRequest = { showTitleSheet = false }) {
-                SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = playbackTitleText,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp)
+                        text = "NOW PLAYING",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = song.displayTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (playbackArtistLabel != null) {
+                                Text(
+                                    text = playbackArtistLabel,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = playbackTitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    val artistQuery = song.artist?.takeIf { it.isNotBlank() }
+                    if (playbackArtistLabel != null && artistQuery != null) {
+                        TextButton(
+                            onClick = {
+                                showTitleSheet = false
+                                onArtistClick(artistQuery)
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "More by $playbackArtistLabel",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaybackHelpTip(heading: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = heading,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
