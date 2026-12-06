@@ -28,7 +28,6 @@ internal fun PlaybackMelodyFollow(
     melody: List<MelodyNote>,
     activeEventIndex: PlaybackActiveEventIndex,
     isSimpleMode: Boolean,
-    sungMelodyPitches: List<SpelledPitch?>,
     useRelativeIonianContext: Boolean,
     ionianContextKey: KeyInfo,
     currentChord: JsonObject?,
@@ -39,20 +38,17 @@ internal fun PlaybackMelodyFollow(
     val melodyIntervalState = if (isSimpleMode || currentMelodyNote == null) {
         null
     } else {
-        resolveMelodyIntervalState(melody, currentMelodyNote.beat, section::getKeyAtBeat)?.let { state ->
-            val index = melody.indexOfFirst { it === currentMelodyNote }
-            val current = sungMelodyPitches.getOrNull(index) ?: state.current
-            val previous = sungMelodyPitches.getOrNull(index - 1) ?: state.previous
-            state.copy(
-                previous = previous,
-                current = current,
-                interval = calculateNamedInterval(previous, current)
-            )
-        }
+        resolveMelodyIntervalState(melody, currentMelodyNote.beat, section::getKeyAtBeat)
     }
     val currentMelodyPitch = currentMelodyNote
         ?.takeIf { note -> !note.isRest && note.duration > 0.0 }
-        ?.let { note -> sungMelodyPitches.getOrNull(melody.indexOfFirst { it === note }) }
+        ?.let { note ->
+            MusicTheory.resolveScaleDegreePitch(
+                sd = note.sd,
+                relativeOctave = note.octave,
+                key = section.getKeyAtBeat(normalizePlaybackBeat(note.beat))
+            )
+        }
     val previousLabel = melodyIntervalState?.let { state ->
         if (useRelativeIonianContext) ionianContextDegreeLabel(state.previous, ionianContextKey)
         else state.previousDegreeLabel

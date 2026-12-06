@@ -36,9 +36,8 @@ class PlaybackRootDegreeCueTest {
         assertEquals(listOf(2, 6, 6, 5), events.map { it.rootDegree })
         assertEquals(listOf(0, -1, 0, 0), events.map { it.rootDegreeAlteration })
         assertEquals(listOf(50, 56, 57, 50), events.map { it.rootMidiNote })
-        // V/V is spoken from its sounding root (two), with the secondary
-        // dominant seventh's chord detail appended in full.
-        assertEquals("dominant seventh", events.first().spokenChordSuffix?.spokenName)
+        // V/V is spoken from its sounding root (two), with the concise chord detail appended.
+        assertEquals("seven", events.first().spokenChordSuffix?.spokenName)
         assertEquals(SpokenChordSuffix.SEVEN, events.first().spokenChordSuffix)
         assertEquals(null, events.last().spokenChordSuffix)
     }
@@ -279,11 +278,7 @@ class PlaybackRootDegreeCueTest {
         val clips = SpokenRootDegreeClips(List(7) { degreeIndex ->
             SPOKEN_ROOT_DEGREE_PITCHES.map { pitch ->
                 ShortArray(2_400) {
-                    when {
-                        degreeIndex == 4 && pitch == 50 -> 16_000
-                        degreeIndex == 4 && pitch == 38 -> 12_000
-                        else -> -12_000
-                    }
+                    if (degreeIndex == 4 && pitch == 62) 16_000 else -12_000
                 }
             }
         })
@@ -292,9 +287,8 @@ class PlaybackRootDegreeCueTest {
                 cue = PlaybackRootDegreeCue.OFF, transpose = 2)
             val spoken = render(events, mode, arpeggiateCycles = 3.0,
                 cue = PlaybackRootDegreeCue.SPOKEN_NUMBER, spokenRootDegrees = clips, transpose = 2)
-            val expectedLevel = (if (mode == PlaybackChordMode.FULL) 16_000 else 12_000) *
-                DEFAULT_PLAYBACK_VOICE_VOLUME * PLAYBACK_VOICE_MAX_GAIN
-            assertTrue("speaks degree five an octave below the transposed root in $mode",
+            val expectedLevel = 16_000 * DEFAULT_PLAYBACK_VOICE_VOLUME * PLAYBACK_VOICE_MAX_GAIN
+            assertTrue("speaks degree five at the transposed pitch class inside the C3..B4 sweet spot in $mode",
                 abs(spoken[200] - backing[200] - expectedLevel) <= 2)
             assertArrayEquals(backing.copyOfRange(2_667, backing.size), spoken.copyOfRange(2_667, spoken.size))
         }
@@ -356,7 +350,7 @@ class PlaybackRootDegreeCueTest {
         val clips = SpokenRootDegreeClips(
             listOf(List(SPOKEN_ROOT_DEGREE_PITCHES.count()) { ShortArray(2_400) { 12_000 } }),
             mapOf(SpokenChordSuffix.SEV_MAJ to SPOKEN_ROOT_DEGREE_PITCHES.map { pitch ->
-                ShortArray(2_400) { if (pitch == 36) -12_000 else 12_000 }
+                ShortArray(2_400) { if (pitch == 60) -12_000 else 12_000 }
             })
         )
         for (duration in listOf(0.15, 0.4)) {
@@ -367,7 +361,7 @@ class PlaybackRootDegreeCueTest {
                 spokenRootDegrees = clips)
             assertTrue(spoken[200] - backing[200] > 4_000)
             assertEquals(spoken[200], sung[200])
-            val numberEnd = (maxOf(0.1, duration / 3) * SAMPLE_RATE).roundToInt() + 1
+            val numberEnd = (0.1 * SAMPLE_RATE).roundToInt() + 2
             assertArrayEquals(backing.copyOfRange(numberEnd, backing.size), spoken.copyOfRange(numberEnd, spoken.size))
             assertTrue((850 until 1_150).any { sung[it] - backing[it] < -4_000 })
             val end = (duration * SAMPLE_RATE).roundToInt()
@@ -376,16 +370,21 @@ class PlaybackRootDegreeCueTest {
     }
 
     @Test
-    fun spokenVoicePitchNeverExceedsB4() {
+    fun spokenVoicePitchFoldsCleanlyIntoPrebakedC3ToB4Bank() {
         assertEquals(71, SPOKEN_VOICE_MAX_MIDI)
+        assertEquals(48..71, SPOKEN_ROOT_DEGREE_PITCHES)
         assertEquals(71, foldSpokenVoiceMidi(71))
         assertEquals(60, foldSpokenVoiceMidi(60))
-        assertEquals(36, foldSpokenVoiceMidi(36))
+        assertEquals(48, foldSpokenVoiceMidi(48))
+        assertEquals(48, foldSpokenVoiceMidi(36))
         assertEquals(61, foldSpokenVoiceMidi(73))
         assertEquals(71, foldSpokenVoiceMidi(83))
         assertEquals(67, foldSpokenVoiceMidi(91))
-        for (midi in 24..127) assertTrue(foldSpokenVoiceMidi(midi) <= 71)
-        for (midi in 72..127) assertEquals(0, Math.floorMod(midi - foldSpokenVoiceMidi(midi), 12))
+        for (midi in 24..127) {
+            val folded = foldSpokenVoiceMidi(midi)
+            assertTrue("folded $folded out of $SPOKEN_ROOT_DEGREE_PITCHES", folded in SPOKEN_ROOT_DEGREE_PITCHES)
+            assertEquals(0, Math.floorMod(midi - folded, 12))
+        }
     }
 
     @Test
@@ -405,14 +404,14 @@ class PlaybackRootDegreeCueTest {
         val capped = requireNotNull(cache.prepare(phrase, 3.75, 60.0))
         val atB4 = requireNotNull(cache.prepare(phrase.copy(midi = 71), 3.75, 60.0))
         assertEquals(medianHz(atB4), medianHz(capped), 1.0)
-        assertTrue(medianHz(capped) < pitch * 2.0 * 1.02)
+        assertEquals(pitch, medianHz(capped), 5.0)
         val cue = requireNotNull(cache.prepareFunction("cue", 85, 3.75, 60.0))
         val cueAtC4Region = requireNotNull(cache.prepareFunction("cue", 73, 3.75, 60.0))
         assertEquals(medianHz(cueAtC4Region), medianHz(cue), 1.0)
     }
 
     @Test
-    fun durationTracksFractionalChordLengthAndTempoWithoutChangingPitch() {
+    fun durationPlaysNaturalSpeedWhenClipFitsAndCapsSpeedUpForFastNotes() {
         val pitch = 200.0
         val source = ShortArray(2400) { index ->
             (12000 * kotlin.math.sin(2 * Math.PI * pitch * index / SPOKEN_ROOT_DEGREE_SAMPLE_RATE)).roundToInt().toShort()
@@ -420,21 +419,19 @@ class PlaybackRootDegreeCueTest {
         val bank = List(SPOKEN_ROOT_DEGREE_PITCHES.count()) { source }
         val clips = SpokenRootDegreeClips(listOf(bank), mapOf(SpokenChordSuffix.MIN to bank), listOf(bank, bank))
         val cache = SpokenPhraseCache(clips)
-        val phrase = SpokenPhrase(RelativeIonianDegree(1, -1), 36, SpokenChordSuffix.MIN)
-        for ((beats, bpm) in listOf(3.75 to 60.0, 2.25 to 120.0, 2.25 to 135.0, 0.8 to 120.0, 0.3 to 120.0)) {
-            val chordSeconds = beats * 60 / bpm
-            val expected = ((chordSeconds / 3).coerceIn(0.3, 1.2).coerceAtMost(chordSeconds) * SPOKEN_ROOT_DEGREE_SAMPLE_RATE).roundToInt()
-            val samples = requireNotNull(cache.prepare(phrase, beats, bpm))
-            assertTrue(abs(expected - samples.size) <= 1)
-            val rises = samples.indices.filter { it > 0 && samples[it - 1] <= 0 && samples[it] > 0 }
-            val periods = rises.zipWithNext { a, b -> b - a }.sorted()
-            assertEquals(pitch, SPOKEN_ROOT_DEGREE_SAMPLE_RATE.toDouble() / periods[periods.size / 2], 5.0)
-        }
-        val lower = requireNotNull(cache.prepare(phrase.copy(midi = 24), 3.75, 60.0))
-        val rises = lower.indices.filter { it > 0 && lower[it - 1] <= 0 && lower[it] > 0 }
+        val phrase = SpokenPhrase(RelativeIonianDegree(1, -1), 48, SpokenChordSuffix.MIN)
+        val naturalLength = concatenateSpokenParts(listOf(source, source, source)).size
+        // Long chords play at natural 1.0x speed (never slow-motion stretched).
+        assertEquals(naturalLength, cache.prepare(phrase, 3.75, 60.0)?.size)
+        assertEquals(naturalLength, cache.prepare(phrase, 4.0, 0.4)?.size)
+        // Very fast chords speed up at most to SPOKEN_MAX_SPEED_UP (~1.45x) without changing pitch.
+        val fast = requireNotNull(cache.prepare(phrase, 0.2, 180.0))
+        val minExpected = (naturalLength / SPOKEN_MAX_SPEED_UP * 0.9).roundToInt()
+        assertTrue("fast length ${fast.size} should stay near capped speed-up >= $minExpected", fast.size >= minExpected)
+        assertTrue("fast length ${fast.size} should be shorter than natural $naturalLength", fast.size < naturalLength)
+        val rises = fast.indices.filter { it > 0 && fast[it - 1] <= 0 && fast[it] > 0 }
         val periods = rises.zipWithNext { a, b -> b - a }.sorted()
-        assertEquals(pitch / 2, SPOKEN_ROOT_DEGREE_SAMPLE_RATE.toDouble() / periods[periods.size / 2], 5.0)
-        assertEquals(28_800, cache.prepare(phrase, 4.0, 0.4)?.size)
+        assertEquals(pitch, SPOKEN_ROOT_DEGREE_SAMPLE_RATE.toDouble() / periods[periods.size / 2], 8.0)
     }
 
     @Test
@@ -442,9 +439,9 @@ class PlaybackRootDegreeCueTest {
         val event = chord(1.0, 3.0, 1)
         val timeline = PlaybackTimeline(endBeat = 3.0, events = listOf(event))
         val settings = config(PlaybackChordMode.ROOT_ONLY, cue = PlaybackRootDegreeCue.SPOKEN_NUMBER).copy(chordGain = 0f)
-        val clips = SpokenRootDegreeClips(listOf(List(SPOKEN_ROOT_DEGREE_PITCHES.count()) { ShortArray(2400) { 12_000 } }))
+        val clips = SpokenRootDegreeClips(listOf(List(SPOKEN_ROOT_DEGREE_PITCHES.count()) { ShortArray(4_800) { 12_000 } }))
         val renderer = PlaybackPcmRenderer(timeline, settings, SAMPLE_RATE, clips)
-        renderer.seek(1.2)
+        renderer.seek(1.1)
         assertTrue(ShortArray(200).also { renderer.renderAudioInto(it) }.any { it > 4_000 })
         renderer.updateConfig(settings.copy(bpm = 135.0))
         assertTrue(ShortArray(200).also { renderer.renderAudioInto(it) }.any { it > 4_000 })

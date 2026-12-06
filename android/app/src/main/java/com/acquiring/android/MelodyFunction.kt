@@ -428,7 +428,13 @@ internal fun annotateMelodyVoiceCues(
                 kotlin.math.abs(it.startBeat - note.beat.coerceAtLeast(1.0)) < 1e-6
         }?.fullMidiNotes?.firstOrNull()
     }
-    val spokenMidis = spokenMelodyRegister(soundingMidis)
+    val phraseBreaks = melody.mapIndexed { index, note ->
+        if (index == 0) false else {
+            val prev = melody[index - 1]
+            prev.isRest || (note.beat - (prev.beat + prev.duration)) > 0.125
+        }
+    }
+    val spokenMidis = spokenMelodyRegister(soundingMidis, phraseBreaks)
     val annotated = events.toMutableList()
     for (note in playable) {
         val noteIndex = melody.indexOfFirst { it === note }

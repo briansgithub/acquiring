@@ -9,36 +9,53 @@ import kotlinx.serialization.json.intOrNull
 import sonic.Sonic
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 internal const val SPOKEN_ROOT_DEGREE_SAMPLE_RATE = 24_000
-internal val SPOKEN_ROOT_DEGREE_PITCHES = 36..59
+
+/** Pre-baked 24-semitone voice bank (C3 through B4), matched to af_heart's natural alto/mezzo range. */
+internal val SPOKEN_ROOT_DEGREE_PITCHES = 48..71
 
 /** Highest pitch (B4) the synthesized read-aloud voice may reach. */
 internal const val SPOKEN_VOICE_MAX_MIDI = 71
 
-/** Folds [midi] down by octaves until it is at or below [SPOKEN_VOICE_MAX_MIDI]. */
-internal fun foldSpokenVoiceMidi(midi: Int): Int =
-    if (midi <= SPOKEN_VOICE_MAX_MIDI) midi else SPOKEN_VOICE_MAX_MIDI - Math.floorMod(SPOKEN_VOICE_MAX_MIDI - midi, 12)
+/** Maximum Sonic time-compression factor for short chords/notes; never slow down below 1.0x. */
+internal const val SPOKEN_MAX_SPEED_UP = 1.45
+
+/** 12 ms equal-power overlap when splicing accidental + degree + suffix clips at 24 kHz. */
+internal const val SPOKEN_SEAM_CROSSFADE_FRAMES = 288
+
+/** Folds [midi] by octaves into [range] (defaults to [SPOKEN_ROOT_DEGREE_PITCHES], C3..B4). */
+internal fun foldSpokenVoiceMidi(
+    midi: Int,
+    range: IntRange = SPOKEN_ROOT_DEGREE_PITCHES
+): Int = when {
+    midi < range.first -> range.first + Math.floorMod(midi - range.first, 12)
+    midi > range.last -> range.last - Math.floorMod(range.last - midi, 12)
+    else -> midi
+}
 
 internal enum class SpokenChordSuffix(val resourceId: Int, val spokenName: String) {
     MIN(R.raw.root_suffix_min, "minor"),
-    SEVEN(R.raw.root_suffix_seven, "dominant seventh"),
-    SEV_MAJ(R.raw.root_suffix_sev_maj, "major seventh"),
-    SEV_MIN(R.raw.root_suffix_sev_min, "minor seventh"),
-    MIN_SEV_MAJ(R.raw.root_suffix_min_sev_maj, "minor major seventh"),
+    SEVEN(R.raw.root_suffix_seven, "seven"),
+    SEV_MAJ(R.raw.root_suffix_sev_maj, "major seven"),
+    SEV_MIN(R.raw.root_suffix_sev_min, "minor seven"),
+    MIN_SEV_MAJ(R.raw.root_suffix_min_sev_maj, "minor major seven"),
     DIM(R.raw.root_suffix_dim, "diminished"),
-    DIM_SEV(R.raw.root_suffix_dim_sev, "diminished seventh"),
-    HALF_DIM(R.raw.root_suffix_half_dim, "half diminished seventh"),
+    DIM_SEV(R.raw.root_suffix_dim_sev, "diminished seven"),
+    HALF_DIM(R.raw.root_suffix_half_dim, "half diminished"),
     AUG(R.raw.root_suffix_aug, "augmented"),
-    SUS_TWO(R.raw.root_suffix_sus_two, "suspended second"),
-    SUS_FOUR(R.raw.root_suffix_sus_four, "suspended fourth"),
-    SUS_TWO_FOUR(R.raw.root_suffix_sus_two_four, "suspended second and fourth"),
-    SEVENTH_SUS_TWO(R.raw.root_suffix_seventh_sus_two, "dominant seventh suspended second"),
-    SEVENTH_SUS_FOUR(R.raw.root_suffix_seventh_sus_four, "dominant seventh suspended fourth"),
-    SEVENTH_SUS_TWO_FOUR(R.raw.root_suffix_seventh_sus_two_four, "dominant seventh suspended second and fourth")
+    SUS_TWO(R.raw.root_suffix_sus_two, "sus two"),
+    SUS_FOUR(R.raw.root_suffix_sus_four, "sus four"),
+    SUS_TWO_FOUR(R.raw.root_suffix_sus_two_four, "sus two four"),
+    SEVENTH_SUS_TWO(R.raw.root_suffix_seventh_sus_two, "seven sus two"),
+    SEVENTH_SUS_FOUR(R.raw.root_suffix_seventh_sus_four, "seven sus four"),
+    SEVENTH_SUS_TWO_FOUR(R.raw.root_suffix_seventh_sus_two_four, "seven sus two four")
 }
 
 private val romanBase = Regex("^[♭♯]*([IViv]+)")
@@ -96,14 +113,37 @@ internal class SpokenRootDegreeClips(
     private val suffixes: Map<SpokenChordSuffix, List<ShortArray>> = emptyMap(),
     private val accidentals: List<List<ShortArray>> = emptyList(),
     private val functions: Map<String, List<ShortArray>> = emptyMap(),
-    private val modes: Map<String, ShortArray> = emptyMap()
+    private val modes: Map<String, List<ShortArray>> = emptyMap(),
+    private val resources: Resources? = null
 ) {
+    private val lazyPitched = mutableMapOf<Int, List<ShortArray>>()
+    private val lazyModes = mutableMapOf<Int, List<ShortArray>>()
+
+    @Synchronized
+    private fun loadPitched(resId: Int): List<ShortArray>? {
+        val res = resources ?: return null
+        return lazyPitched.getOrPut(resId) { res.openPitchedVoiceClips(resId, SPOKEN_ROOT_DEGREE_PITCHES.count()) }
+    }
+
+    @Synchronized
+    private fun loadMode(resId: Int): List<ShortArray>? {
+        val res = resources ?: return null
+        return lazyModes.getOrPut(resId) { res.openModeVoiceClips(resId) }
+    }
+
     fun parts(phrase: SpokenPhrase): List<ShortArray>? {
         val pitch = samplePitch(phrase.midi) - SPOKEN_ROOT_DEGREE_PITCHES.first
-        val number = numbers.getOrNull(phrase.degree.degree - 1)?.getOrNull(pitch) ?: return null
+        val numberBank = numbers.getOrNull(phrase.degree.degree - 1)
+            ?: DEGREE_RESOURCE_IDS.getOrNull(phrase.degree.degree - 1)?.let(::loadPitched)
+            ?: return null
+        val number = numberBank.getOrNull(pitch) ?: return null
         val alteration = phrase.degree.alteration
-        val accidental = accidentals.getOrNull(if (alteration < 0) 0 else 1)?.getOrNull(pitch)
-        val suffix = suffixes[phrase.suffix]?.getOrNull(pitch)
+        val accidentalIndex = if (alteration < 0) 0 else 1
+        val accidentalBank = accidentals.getOrNull(accidentalIndex)
+            ?: ACCIDENTAL_RESOURCE_IDS.getOrNull(accidentalIndex)?.let(::loadPitched)
+        val accidental = if (alteration != 0) accidentalBank?.getOrNull(pitch) else null
+        val suffixBank = phrase.suffix?.let { s -> suffixes[s] ?: loadPitched(s.resourceId) }
+        val suffix = suffixBank?.getOrNull(pitch)
         return buildList {
             if (accidental != null) repeat(abs(alteration)) { add(accidental) }
             add(number)
@@ -113,19 +153,54 @@ internal class SpokenRootDegreeClips(
 
     fun functionClip(cue: String, midi: Int): ShortArray? {
         val pitch = samplePitch(midi) - SPOKEN_ROOT_DEGREE_PITCHES.first
-        return functions[cue]?.getOrNull(pitch)
+        val bank = functions[cue] ?: SPOKEN_MELODY_FUNCTION_IDS[cue]?.let(::loadPitched) ?: return null
+        return bank.getOrNull(pitch)
     }
 
-    fun modeClip(name: String): ShortArray? = modes[name]
+    fun modeClip(name: String, tonicMidi: Int = SPOKEN_KEY_LOW_MIDI): ShortArray? {
+        val bank = modes[name] ?: SPOKEN_MODE_IDS[name]?.let(::loadMode) ?: return null
+        if (bank.isEmpty()) return null
+        if (bank.size == 1) return bank[0]
+        val index = (spokenKeyTonicMidi(tonicMidi) - SPOKEN_KEY_LOW_MIDI).coerceIn(0, bank.lastIndex)
+        return bank[index]
+    }
 
-    fun samplePitch(midi: Int): Int {
-        val pitches = SPOKEN_ROOT_DEGREE_PITCHES
-        return when {
-            midi < pitches.first -> pitches.first + Math.floorMod(midi - pitches.first, 12)
-            midi > pitches.last -> pitches.last - Math.floorMod(pitches.last - midi, 12)
-            else -> midi
+    fun samplePitch(midi: Int): Int = foldSpokenVoiceMidi(midi, SPOKEN_ROOT_DEGREE_PITCHES)
+}
+
+/** Concatenates [parts] with a short equal-power crossfade so multi-word cues flow smoothly. */
+internal fun concatenateSpokenParts(
+    parts: List<ShortArray>,
+    crossfadeFrames: Int = SPOKEN_SEAM_CROSSFADE_FRAMES
+): ShortArray {
+    if (parts.isEmpty()) return ShortArray(0)
+    if (parts.size == 1) return parts[0]
+    var totalFrames = parts[0].size
+    val overlaps = IntArray(parts.size - 1)
+    for (i in 1 until parts.size) {
+        val overlap = minOf(crossfadeFrames, parts[i - 1].size / 4, parts[i].size / 4).coerceAtLeast(0)
+        overlaps[i - 1] = overlap
+        totalFrames += parts[i].size - overlap
+    }
+    val output = ShortArray(totalFrames)
+    parts[0].copyInto(output, 0)
+    var writePos = parts[0].size
+    for (i in 1 until parts.size) {
+        val next = parts[i]
+        val overlap = overlaps[i - 1]
+        val seamStart = writePos - overlap
+        for (j in 0 until overlap) {
+            val t = (j + 0.5) / overlap
+            val fadeOut = cos(t * PI * 0.5)
+            val fadeIn = sin(t * PI * 0.5)
+            val mixed = (output[seamStart + j] * fadeOut + next[j] * fadeIn).roundToInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            output[seamStart + j] = mixed.toShort()
         }
+        next.copyInto(output, writePos, startIndex = overlap)
+        writePos += next.size - overlap
     }
+    return output
 }
 
 // Sonic Java by Bill Cox, Apache-2.0, upstream revision b93885dcb70aae50c6f76b0fe4e0868f029a077e.
@@ -141,33 +216,17 @@ internal class SpokenPhraseCache(private val clips: SpokenRootDegreeClips) {
         if (bpm <= 0) return null
         val phrase = requested.copy(midi = foldSpokenVoiceMidi(requested.midi))
         val parts = clips.parts(phrase) ?: return null
-        val naturalFrames = parts.sumOf { it.size }
+        val source = concatenateSpokenParts(parts)
+        val naturalFrames = source.size
         val chordFrames = (durationBeats * 60 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE / bpm).roundToInt()
         if (chordFrames <= 0 || naturalFrames == 0) return null
-        // The dial reaches 1% tempo. Keep speech recognizable and PCM
-        // bounded when a chord lasts much longer than a spoken phrase.
-        val target = (chordFrames / 3).coerceIn(naturalFrames, naturalFrames * 4).coerceAtMost(chordFrames)
+        val target = boundedSpokenTargetFrames(naturalFrames, chordFrames)
         val key = Key(phrase, target)
         samples[key]?.let { return it }
-        val source = ShortArray(naturalFrames)
-        var offset = 0
-        for (part in parts) {
-            part.copyInto(source, offset)
-            offset += part.size
-        }
-        val semitoneShift = phrase.midi - clips.samplePitch(phrase.midi)
-        val output = if (target == naturalFrames && semitoneShift == 0) source else {
-            val sonic = Sonic(SPOKEN_ROOT_DEGREE_SAMPLE_RATE, 1)
-            sonic.speed = naturalFrames.toFloat() / target
-            sonic.pitch = 2.0.pow(semitoneShift / 12.0).toFloat()
-            sonic.writeShortToStream(source, source.size)
-            sonic.flushStream()
-            ShortArray(target).also { sonic.readShortFromStream(it, target) }
-        }
-        // Bound the cache during continuous changes to the tempo dial.
+        val output = stretchClip(source, target)
         val budget = 48 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE
         if (output.size <= budget) {
-            while (cachedFrames + output.size > budget) {
+            while (cachedFrames + output.size > budget && samples.isNotEmpty()) {
                 val oldest = samples.entries.iterator()
                 cachedFrames -= oldest.next().value.size
                 oldest.remove()
@@ -181,31 +240,13 @@ internal class SpokenPhraseCache(private val clips: SpokenRootDegreeClips) {
     fun prepareFunction(cue: String, requestedMidi: Int, durationBeats: Double, bpm: Double): ShortArray? {
         val midi = foldSpokenVoiceMidi(requestedMidi)
         val clip = clips.functionClip(cue, midi) ?: return null
-        return stretchFunction(cue, midi, clip, durationBeats, bpm)
-    }
-
-    private fun stretchFunction(
-        cue: String,
-        midi: Int,
-        clip: ShortArray,
-        durationBeats: Double,
-        bpm: Double
-    ): ShortArray? {
         if (bpm <= 0 || clip.isEmpty()) return null
-        val chordFrames = (durationBeats * 60 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE / bpm).roundToInt()
-        if (chordFrames <= 0) return null
-        val target = (chordFrames / 3).coerceIn(clip.size, clip.size * 4).coerceAtMost(chordFrames)
+        val noteFrames = (durationBeats * 60 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE / bpm).roundToInt()
+        if (noteFrames <= 0) return null
+        val target = boundedSpokenTargetFrames(clip.size, noteFrames)
         val key = FunctionKey(cue, midi, target)
         functionSamples[key]?.let { return it }
-        val semitoneShift = midi - clips.samplePitch(midi)
-        val output = if (target == clip.size && semitoneShift == 0) clip else {
-            val sonic = Sonic(SPOKEN_ROOT_DEGREE_SAMPLE_RATE, 1)
-            sonic.speed = clip.size.toFloat() / target
-            sonic.pitch = 2.0.pow(semitoneShift / 12.0).toFloat()
-            sonic.writeShortToStream(clip, clip.size)
-            sonic.flushStream()
-            ShortArray(target).also { sonic.readShortFromStream(it, target) }
-        }
+        val output = stretchClip(clip, target)
         val budget = 48 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE
         if (output.size <= budget) {
             while (functionSamples.values.sumOf { it.size } + output.size > budget && functionSamples.isNotEmpty()) {
@@ -217,31 +258,49 @@ internal class SpokenPhraseCache(private val clips: SpokenRootDegreeClips) {
         }
         return output
     }
+
+    private fun stretchClip(source: ShortArray, targetFrames: Int): ShortArray {
+        if (targetFrames >= source.size) return source
+        val sonic = Sonic(SPOKEN_ROOT_DEGREE_SAMPLE_RATE, 1)
+        sonic.speed = source.size.toFloat() / targetFrames
+        sonic.pitch = 1f
+        sonic.writeShortToStream(source, source.size)
+        sonic.flushStream()
+        val available = sonic.samplesAvailable()
+        if (available <= 0) return source
+        return ShortArray(available).also { sonic.readShortFromStream(it, available) }
+    }
 }
 
-// Each resource contains equal-length PCM clips in ascending MIDI order.
-// Generate these resources with android/scripts/generate_spoken_degree_cues.py.
-internal fun loadSpokenRootDegrees(resources: Resources): SpokenRootDegreeClips {
-    val numbers = listOf(
-        R.raw.root_degree_one,
-        R.raw.root_degree_two,
-        R.raw.root_degree_three,
-        R.raw.root_degree_four,
-        R.raw.root_degree_five,
-        R.raw.root_degree_six,
-        R.raw.root_degree_seven
-    ).map(resources::openPitchedVoiceClips)
-    val suffixes = SpokenChordSuffix.entries.associateWith { resources.openPitchedVoiceClips(it.resourceId) }
-    val accidentals = listOf(R.raw.root_accidental_flat, R.raw.root_accidental_sharp)
-        .map(resources::openPitchedVoiceClips)
-    val functions = SPOKEN_MELODY_FUNCTIONS.associate { (cue, id) ->
-        cue to resources.openPitchedVoiceClips(id)
-    }
-    val modes = SPOKEN_MODE_NAMES.associate { (name, id) ->
-        name to resources.openVoiceClip(id)
-    }
-    return SpokenRootDegreeClips(numbers, suffixes, accidentals, functions, modes)
+/**
+ * Play at natural 1.0x speed when the clip already fits; only speed up for shorter
+ * windows, capped at [SPOKEN_MAX_SPEED_UP] so fast notes never turn into gibberish.
+ */
+internal fun boundedSpokenTargetFrames(naturalFrames: Int, windowFrames: Int): Int {
+    if (naturalFrames <= windowFrames) return naturalFrames
+    val minTarget = (naturalFrames / SPOKEN_MAX_SPEED_UP).roundToInt().coerceAtLeast(1)
+    return windowFrames.coerceAtLeast(minTarget)
 }
+
+private val DEGREE_RESOURCE_IDS = listOf(
+    R.raw.root_degree_one,
+    R.raw.root_degree_two,
+    R.raw.root_degree_three,
+    R.raw.root_degree_four,
+    R.raw.root_degree_five,
+    R.raw.root_degree_six,
+    R.raw.root_degree_seven
+)
+
+private val ACCIDENTAL_RESOURCE_IDS = listOf(
+    R.raw.root_accidental_flat,
+    R.raw.root_accidental_sharp
+)
+
+// Clips are loaded lazily on first use so startup does not pin ~46 MB of raw PCM in heap RAM.
+// Generate these resources with android/scripts/generate_spoken_degree_cues.py.
+internal fun loadSpokenRootDegrees(resources: Resources): SpokenRootDegreeClips =
+    SpokenRootDegreeClips(resources = resources)
 
 internal val SPOKEN_MELODY_FUNCTIONS: List<Pair<String, Int>> = listOf(
     "root" to R.raw.melody_fn_root,
@@ -277,79 +336,19 @@ internal val SPOKEN_MELODY_FUNCTIONS: List<Pair<String, Int>> = listOf(
     "seven" to R.raw.melody_fn_seven
 )
 
-/** C3 through B3. Key-change speech uses this register, not the tonic's written octave. */
+private val SPOKEN_MELODY_FUNCTION_IDS: Map<String, Int> = SPOKEN_MELODY_FUNCTIONS.toMap()
+
+/** C3 through B3. Key-change speech uses this 12-semitone pre-pitched register. */
 internal const val SPOKEN_KEY_LOW_MIDI = 48
 internal const val SPOKEN_KEY_HIGH_MIDI = 59
+internal const val SPOKEN_KEY_PITCH_COUNT = 12
 
 /**
  * Same pitch class as [tonicMidi], moved by octaves until it sits between C3 and B3.
  * A tonic already in that span is left where it is.
  */
-internal fun spokenKeyTonicMidi(tonicMidi: Int): Int {
-    var midi = tonicMidi
-    while (midi < SPOKEN_KEY_LOW_MIDI) midi += 12
-    while (midi > SPOKEN_KEY_HIGH_MIDI) midi -= 12
-    return midi
-}
-
-/**
- * Moves a spoken clip so its pitch center is [targetMidi], keeping the contour.
- * The source pitch is the clip's own fundamental, so an unpitched mode take lands
- * on the tonic instead of staying at the recording pitch.
- */
-internal fun pitchShiftSpokenClip(
-    samples: ShortArray,
-    targetMidi: Int,
-    sampleRate: Int = SPOKEN_ROOT_DEGREE_SAMPLE_RATE
-): ShortArray {
-    if (samples.isEmpty()) return samples
-    val sourceHz = estimateSpeechPitchHz(samples, sampleRate) ?: return samples
-    val targetHz = 440.0 * 2.0.pow((targetMidi - 69) / 12.0)
-    val ratio = (targetHz / sourceHz).toFloat()
-    if (ratio in 0.97f..1.03f) return samples
-    val sonic = Sonic(sampleRate, 1)
-    sonic.speed = 1f
-    sonic.pitch = ratio
-    sonic.writeShortToStream(samples, samples.size)
-    sonic.flushStream()
-    val count = sonic.samplesAvailable()
-    if (count <= 0) return samples
-    return ShortArray(count).also { sonic.readShortFromStream(it, count) }
-}
-
-/** Fundamental frequency of a short spoken clip, in hertz. */
-internal fun estimateSpeechPitchHz(
-    samples: ShortArray,
-    sampleRate: Int = SPOKEN_ROOT_DEGREE_SAMPLE_RATE
-): Double? {
-    val minLag = (sampleRate / 500).coerceAtLeast(1)
-    val maxLag = sampleRate / 70
-    if (samples.size <= maxLag * 2) return null
-    val start = samples.size / 4
-    val length = samples.size / 2
-    val window = DoubleArray(length) { samples[start + it] / 32_768.0 }
-    var energy = 0.0
-    for (sample in window) energy += sample * sample
-    if (energy < 1e-4) return null
-    val scores = DoubleArray(maxLag + 1)
-    var bestLag = -1
-    var best = 0.0
-    for (lag in minLag..maxLag) {
-        var correlation = 0.0
-        val compared = window.size - lag
-        for (index in 0 until compared) correlation += window[index] * window[index + lag]
-        val normalized = correlation / energy
-        scores[lag] = normalized
-        if (normalized > best) {
-            best = normalized
-            bestLag = lag
-        }
-    }
-    if (bestLag < 0 || best < 0.25) return null
-    var lag = bestLag
-    while (lag / 2 >= minLag && scores[lag / 2] > best * 0.8) lag /= 2
-    return sampleRate.toDouble() / lag
-}
+internal fun spokenKeyTonicMidi(tonicMidi: Int): Int =
+    foldSpokenVoiceMidi(tonicMidi, SPOKEN_KEY_LOW_MIDI..SPOKEN_KEY_HIGH_MIDI)
 
 internal val SPOKEN_MODE_NAMES: List<Pair<String, Int>> = listOf(
     "major" to R.raw.mode_major,
@@ -365,12 +364,24 @@ internal val SPOKEN_MODE_NAMES: List<Pair<String, Int>> = listOf(
     "phrygian dominant" to R.raw.mode_phrygian_dominant
 )
 
-private fun Resources.openPitchedVoiceClips(id: Int): List<ShortArray> =
+private val SPOKEN_MODE_IDS: Map<String, Int> = SPOKEN_MODE_NAMES.toMap()
+
+private fun Resources.openPitchedVoiceClips(id: Int, count: Int): List<ShortArray> =
     openVoiceClip(id).let { clip ->
-        val count = SPOKEN_ROOT_DEGREE_PITCHES.count()
         require(clip.size % count == 0)
         val frames = clip.size / count
         List(count) { index -> clip.copyOfRange(index * frames, (index + 1) * frames) }
+    }
+
+private fun Resources.openModeVoiceClips(id: Int): List<ShortArray> =
+    openVoiceClip(id).let { clip ->
+        // Support both 12-note pre-pitched mode banks (C3..B3) and legacy single-take clips.
+        if (clip.size >= SPOKEN_KEY_PITCH_COUNT * 2_400 && clip.size % SPOKEN_KEY_PITCH_COUNT == 0) {
+            val frames = clip.size / SPOKEN_KEY_PITCH_COUNT
+            List(SPOKEN_KEY_PITCH_COUNT) { index -> clip.copyOfRange(index * frames, (index + 1) * frames) }
+        } else {
+            listOf(clip)
+        }
     }
 
 private fun Resources.openVoiceClip(id: Int): ShortArray {

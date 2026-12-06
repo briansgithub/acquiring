@@ -533,19 +533,13 @@ internal fun PlaybackTab(
     val ionianContextKey = remember(ionianSourceKey, songIonianKey) {
         songIonianKey ?: relativeIonianKey(ionianSourceKey)
     }
-    val sungMelodyPitches = remember(melody, sectionKeys) {
-        singingMelodyPitches(melody) { note ->
-            sectionKeys.keyAtBeat(normalizePlaybackBeat(note.beat))
-        }
-    }
     val timelineMelodyVisuals = remember(
         melody,
         sectionKeys,
         useRelativeIonianContext,
-        ionianContextKey,
-        sungMelodyPitches
+        ionianContextKey
     ) {
-        melody.mapIndexedNotNull { index, note ->
+        melody.mapNotNull { note ->
             if (note.isRest) {
                 null
             } else {
@@ -556,16 +550,10 @@ internal fun PlaybackTab(
                     relativeOctave = note.octave,
                     key = sourceKey
                 )
-                val sungPitch = sungMelodyPitches.getOrNull(index)
-                val octaveShift = if (resolvedPitch != null && sungPitch != null) {
-                    sungPitch.octave - resolvedPitch.octave
-                } else {
-                    0
-                }
                 MelodyTimelinePitchVisual(
                     beat = note.beat,
                     duration = note.duration,
-                    staffDegree = (if (useRelativeIonianContext) {
+                    staffDegree = if (useRelativeIonianContext) {
                         ionianContextStaffDegree(
                             note.sd,
                             note.octave,
@@ -574,8 +562,8 @@ internal fun PlaybackTab(
                         ) ?: rawStaffDegree
                     } else {
                         rawStaffDegree
-                    }) + octaveShift * 7,
-                    sourceMidi = sungPitch?.toAudioNoteNumber() ?: resolvedPitch?.let { pitch ->
+                    },
+                    sourceMidi = resolvedPitch?.let { pitch ->
                         if (useRelativeIonianContext) {
                             ionianContextPreviewAudioNote(pitch, ionianContextKey)
                                 ?: pitch.toAudioNoteNumber()
@@ -736,23 +724,20 @@ internal fun PlaybackTab(
     val currentMelodyNote = remember(activeEventIndex, currentBeat) {
         activeEventIndex.melodyNoteAtBeat(currentBeat)
     }
-    val melodyIntervalState = remember(section, melody, currentMelodyNote, isSimpleMode, sungMelodyPitches) {
+    val melodyIntervalState = remember(section, melody, currentMelodyNote, isSimpleMode) {
         if (isSimpleMode || currentMelodyNote == null) null
-        else resolveMelodyIntervalState(melody, currentMelodyNote.beat, section::getKeyAtBeat)?.let { state ->
-            val index = melody.indexOfFirst { it === currentMelodyNote }
-            val current = sungMelodyPitches.getOrNull(index) ?: state.current
-            val previous = sungMelodyPitches.getOrNull(index - 1) ?: state.previous
-            state.copy(
-                previous = previous,
-                current = current,
-                interval = calculateNamedInterval(previous, current)
-            )
-        }
+        else resolveMelodyIntervalState(melody, currentMelodyNote.beat, section::getKeyAtBeat)
     }
-    val currentMelodyPitch = remember(melody, currentMelodyNote, sungMelodyPitches) {
+    val currentMelodyPitch = remember(section, currentMelodyNote) {
         currentMelodyNote
             ?.takeIf { note -> !note.isRest && note.duration > 0.0 }
-            ?.let { note -> sungMelodyPitches.getOrNull(melody.indexOfFirst { it === note }) }
+            ?.let { note ->
+                MusicTheory.resolveScaleDegreePitch(
+                    sd = note.sd,
+                    relativeOctave = note.octave,
+                    key = section.getKeyAtBeat(normalizePlaybackBeat(note.beat))
+                )
+            }
     }
     val melodyPreviousTargetLabel = remember(
         melodyIntervalState,
@@ -1633,7 +1618,6 @@ internal fun PlaybackTab(
                                     melody = melody,
                                     activeEventIndex = activeEventIndex,
                                     isSimpleMode = isSimpleMode,
-                                    sungMelodyPitches = sungMelodyPitches,
                                     useRelativeIonianContext = useRelativeIonianContext,
                                     ionianContextKey = ionianContextKey,
                                     currentChord = currentChord
@@ -1725,7 +1709,6 @@ internal fun PlaybackTab(
                                     melody = melody,
                                     activeEventIndex = activeEventIndex,
                                     isSimpleMode = isSimpleMode,
-                                    sungMelodyPitches = sungMelodyPitches,
                                     useRelativeIonianContext = useRelativeIonianContext,
                                     ionianContextKey = ionianContextKey,
                                     currentChord = currentChord
