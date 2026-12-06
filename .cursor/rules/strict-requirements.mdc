@@ -1,0 +1,5 @@
+---
+alwaysApply: true
+---
+
+Before editing playback, audio synthesis, read-aloud voice, chord/melody interpretation, or playback UI code in this repository, read `docs/STRICT_REQUIREMENTS.md` and verify that no requirement (`SR-01`–`SR-15`) is violated. When modifying Android UI or playback code, run `android\gradlew.bat -p android testDebugUnitTest compileDebugAndroidTestKotlin`.
