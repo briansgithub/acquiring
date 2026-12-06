@@ -15,6 +15,20 @@ object PitchDetector {
         val rms: Double
     )
 
+    /** Reusable scratch buffers to keep steady-state YIN estimation allocation-free. */
+    class YinScratchBuffers(initialAudioSize: Int = 2048) {
+        var floatBuffer = DoubleArray(initialAudioSize)
+            private set
+        var yinBuffer = DoubleArray(initialAudioSize / 2)
+            private set
+
+        fun ensureCapacity(audioSize: Int) {
+            if (floatBuffer.size < audioSize) floatBuffer = DoubleArray(audioSize)
+            val half = audioSize / 2
+            if (yinBuffer.size < half) yinBuffer = DoubleArray(half)
+        }
+    }
+
     /**
      * Estimates the fundamental frequency from a window of PCM 16-bit samples.
      *
@@ -23,26 +37,44 @@ object PitchDetector {
      * @param threshold The YIN absolute threshold (typically 0.1 to 0.15).
      * @param minFreq The minimum frequency to search for (e.g., 65 Hz).
      * @param maxFreq The maximum frequency to search for (e.g., 1000 Hz).
+     * @param minRms Optional early silence gate; signals below this RMS return immediately
+     *   without running the YIN difference loop.
+     * @param scratch Optional reusable buffers to avoid per-hop allocations.
      */
     fun estimatePitch(
         audioBuffer: ShortArray,
         sampleRate: Int,
         threshold: Double = 0.15,
         minFreq: Double = 65.0,
-        maxFreq: Double = 1000.0
+        maxFreq: Double = 1000.0,
+        minRms: Double = 0.0,
+        scratch: YinScratchBuffers? = null
     ): PitchEstimate {
-        val windowSize = audioBuffer.size / 2
-        val yinBuffer = DoubleArray(windowSize)
-        
-        // Pre-normalize to floats and calculate RMS
-        val floatBuffer = DoubleArray(audioBuffer.size)
+        val audioSize = audioBuffer.size
+        val windowSize = audioSize / 2
+        val floatBuffer: DoubleArray
+        val yinBuffer: DoubleArray
+        if (scratch != null) {
+            scratch.ensureCapacity(audioSize)
+            floatBuffer = scratch.floatBuffer
+            yinBuffer = scratch.yinBuffer
+        } else {
+            floatBuffer = DoubleArray(audioSize)
+            yinBuffer = DoubleArray(windowSize)
+        }
+
+        // Pre-normalize to doubles and calculate RMS
         var sumSquares = 0.0
-        for (i in audioBuffer.indices) {
-            val s = audioBuffer[i] / 32768.0
+        val invScale = 1.0 / 32768.0
+        for (i in 0 until audioSize) {
+            val s = audioBuffer[i] * invScale
             floatBuffer[i] = s
             sumSquares += s * s
         }
-        val rms = sqrt(sumSquares / audioBuffer.size)
+        val rms = sqrt(sumSquares / audioSize)
+        if (rms < minRms) {
+            return PitchEstimate(frequencyHz = 0.0, confidence = 0.0, rms = rms)
+        }
 
         val maxTau = (sampleRate / minFreq).toInt().coerceAtMost(windowSize - 2)
         val minTau = (sampleRate / maxFreq).toInt().coerceAtLeast(1)
@@ -53,8 +85,8 @@ object PitchDetector {
         // cumulative mean below still accumulates from tau = 1, so values are identical.
         val searchLimit = maxTau + 1
 
-        // Step 1: Difference function (Optimized loop)
-        for (tau in 0..searchLimit) {
+        // Step 1: Difference function (tau = 0 is always 0 and overwritten to 1.0 in Step 2)
+        for (tau in 1..searchLimit) {
             var diff = 0.0
             for (i in 0 until windowSize) {
                 val delta = floatBuffer[i] - floatBuffer[i + tau]

@@ -6,6 +6,7 @@ import android.media.AudioTrack
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -23,6 +24,7 @@ object AudioEngine {
     /** Ramp applied when a card preview is retired early, matching the timeline handoff. */
     private const val PREVIEW_FADE_OUT_MS = 24
     private const val TAG = "AudioEngine"
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // Declaration order is the menu order: categories alphabetically (Synths
     // before Waveforms), and within each category the entries sort by
@@ -208,7 +210,7 @@ object AudioEngine {
             return
         }
 
-        CoroutineScope(Dispatchers.Default).launch {
+        engineScope.launch {
             val startingGains = synchronized(activeTracks) {
                 activeTracks
                     .filter { it.id in snapshot.trackIds }
@@ -231,7 +233,7 @@ object AudioEngine {
 
     private fun fadeInPlayback(trackId: Long, durationMs: Int) {
         if (durationMs <= 0) return
-        CoroutineScope(Dispatchers.Default).launch {
+        engineScope.launch {
             val steps = (durationMs / 4).coerceIn(2, 12)
             val stepDelayMs = (durationMs / steps).toLong().coerceAtLeast(1L)
             for (step in 1..steps) {
@@ -316,21 +318,36 @@ object AudioEngine {
     }
 
     private fun monitorPlayback(active: ActiveTrack) {
-        CoroutineScope(Dispatchers.Default).launch {
+        engineScope.launch {
+            val sampleRate = SAMPLE_RATE.coerceAtLeast(1)
             while (true) {
-                val stillPlaying = try {
-                    active.track.playState != AudioTrack.PLAYSTATE_STOPPED &&
-                        active.track.playbackHeadPosition < active.sampleCount
+                val remainingFrames = try {
+                    if (active.track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        -1
+                    } else {
+                        active.sampleCount - active.track.playbackHeadPosition
+                    }
                 } catch (_: Exception) {
-                    false
+                    -1
                 }
-                if (!stillPlaying) break
-                delay(20)
+                if (remainingFrames <= 0) break
+                val sleepMs = (remainingFrames * 1000L / sampleRate).coerceIn(20L, 120L)
+                delay(sleepMs)
             }
             try {
-                synchronized(activeTracks) { activeTracks.remove(active) }
-                active.track.stop()
-                active.track.release()
+                val shouldRelease = synchronized(activeTracks) {
+                    val state = runCatching { active.track.playState }.getOrDefault(AudioTrack.PLAYSTATE_STOPPED)
+                    if (state == AudioTrack.PLAYSTATE_PAUSED) {
+                        false
+                    } else {
+                        activeTracks.remove(active)
+                        true
+                    }
+                }
+                if (shouldRelease) {
+                    active.track.stop()
+                    active.track.release()
+                }
             } catch (_: Exception) {}
         }
     }
@@ -502,7 +519,13 @@ object AudioEngine {
 
         val samples = ShortArray(numSamples)
 
-        val voices = validNotes.map { frequency -> SynthVoice(frequency, waveform, SAMPLE_RATE) }
+        val sampleRate = SAMPLE_RATE
+        val invSampleRate = 1.0 / sampleRate
+        val voices = validNotes.map { frequency -> SynthVoice(frequency, waveform, sampleRate) }
+        val attackSamples = (stepSamples * 0.08).toInt().coerceIn(10, 80)
+        val releaseSamples = (stepSamples * 0.12).toInt().coerceIn(15, 120)
+        val invAttackSamples = 1.0 / attackSamples
+        val invReleaseSamples = 1.0 / releaseSamples
 
         for (i in 0 until numSamples) {
             if ((i and 2047) == 0 && shouldAbort()) return null
@@ -511,13 +534,13 @@ object AudioEngine {
             if (!arpeggiate || numNotes <= 1) {
                 // Simultaneous block chord
                 val env = when {
-                    i < 200 -> i / 200.0
-                    i > numSamples - 1000 -> ((numSamples - i) / 1000.0).coerceAtLeast(0.0)
+                    i < 200 -> i * (1.0 / 200.0)
+                    i > numSamples - 1000 -> ((numSamples - i) * (1.0 / 1000.0)).coerceAtLeast(0.0)
                     else -> 1.0
                 }
-                
+                val elapsedSeconds = i * invSampleRate
+
                 for (voice in voices) {
-                    val elapsedSeconds = i / SAMPLE_RATE.toDouble()
                     val wave = voice.nextSample(env, elapsedSeconds)
                     // Use a fixed scaling factor instead of 1/numNotes so that the 
                     // root note volume remains consistent relative to the melody 
@@ -529,14 +552,11 @@ object AudioEngine {
                 val noteIdx = (i / stepSamples).coerceIn(0, numNotes - 1)
                 val noteSampleIdx = i % stepSamples
                 val voice = voices[noteIdx]
-                val noteElapsedSeconds = noteSampleIdx / SAMPLE_RATE.toDouble()
-
-                val attackSamples = (stepSamples * 0.08).toInt().coerceIn(10, 80)
-                val releaseSamples = (stepSamples * 0.12).toInt().coerceIn(15, 120)
+                val noteElapsedSeconds = noteSampleIdx * invSampleRate
 
                 val env = when {
-                    noteSampleIdx < attackSamples -> noteSampleIdx.toDouble() / attackSamples
-                    noteSampleIdx > stepSamples - releaseSamples -> (stepSamples - noteSampleIdx).toDouble() / releaseSamples
+                    noteSampleIdx < attackSamples -> noteSampleIdx * invAttackSamples
+                    noteSampleIdx > stepSamples - releaseSamples -> (stepSamples - noteSampleIdx) * invReleaseSamples
                     else -> 1.0
                 }
 

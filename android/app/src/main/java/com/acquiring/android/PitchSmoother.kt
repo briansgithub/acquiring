@@ -27,7 +27,10 @@ class PitchSmoother private constructor(
         settings = trackingMode.smoothing
     )
 
-    private val recent = ArrayDeque<Double>()
+    private val recent = DoubleArray(settings.medianWindow)
+    private val medianScratch = if (settings.medianWindow > 3) DoubleArray(settings.medianWindow) else null
+    private var recentCount = 0
+    private var recentHead = 0
     private var smoothedMidi = 0.0
     private var validFrames = 0
     private var rejectedFrames = 0
@@ -51,11 +54,39 @@ class PitchSmoother private constructor(
         }
         rejectedFrames = 0
 
-        recent.addLast(midi)
-        if (recent.size > settings.medianWindow) recent.removeFirst()
-        if (recent.size < settings.medianWindow) return null
+        val window = settings.medianWindow
+        recent[recentHead] = midi
+        recentHead = (recentHead + 1) % window
+        if (recentCount < window) recentCount++
+        if (recentCount < window) return null
 
-        val median = recent.sorted()[settings.medianWindow / 2]
+        val median = when (window) {
+            1 -> recent[0]
+            3 -> {
+                val a = recent[0]
+                val b = recent[1]
+                val c = recent[2]
+                if (a <= b) {
+                    when {
+                        b <= c -> b
+                        a <= c -> c
+                        else -> a
+                    }
+                } else {
+                    when {
+                        a <= c -> a
+                        b <= c -> c
+                        else -> b
+                    }
+                }
+            }
+            else -> {
+                val scratch = medianScratch!!
+                recent.copyInto(scratch)
+                scratch.sort()
+                scratch[window / 2]
+            }
+        }
         smoothedMidi = if (validFrames == 0) {
             median
         } else {
@@ -104,7 +135,8 @@ class PitchSmoother private constructor(
     }
 
     fun reset() {
-        recent.clear()
+        recentCount = 0
+        recentHead = 0
         smoothedMidi = 0.0
         validFrames = 0
         rejectedFrames = 0

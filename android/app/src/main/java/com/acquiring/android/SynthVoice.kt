@@ -42,29 +42,42 @@ internal class SynthVoice(
     private val churchOrganModStep = frequencyHz * 0.5 / sampleRate
     private val vibraphoneModStep = frequencyHz * 4.0 / sampleRate
     private val fluteModStep = 5.2 / sampleRate
+    private val marimbaBodyStep = exp(-3.0 / sampleRate)
+    private val marimbaOvertoneStep = exp(-9.0 / sampleRate)
+    private val vibRingStep = exp(-0.75 / sampleRate)
+    private val vibModDecayStep = exp(-1.6 / sampleRate)
+    private val vibTremoloStep = 5.5 / sampleRate
+
+    private var marimbaBodyDecay = 1.0
+    private var marimbaOvertoneDecay = 1.0
+    private var vibRingDecay = 1.0
+    private var vibModDecay = 1.0
+    private var vibTremoloPhase = 0.0
 
     // Pipe ranks from 16-foot through mixtures, referenced to the suboctave.
     // Filter once per voice so high notes do not fold upper ranks below Nyquist.
-    private val churchOrganRatios: DoubleArray
-    private val churchOrganWeights: DoubleArray
+    private val churchOrganCount: Int
 
     init {
-        val partials = if (waveform == AudioEngine.Waveform.CHURCH_ORGAN) {
-            listOf(
-                1.0 to 0.16, 2.0 to 0.44, 4.0 to 0.18, 6.0 to 0.10,
-                8.0 to 0.07, 12.0 to 0.035, 16.0 to 0.015
-            ).filter { (ratio, _) -> frequencyHz * 0.5 * ratio < sampleRate * 0.5 }
+        churchOrganCount = if (waveform == AudioEngine.Waveform.CHURCH_ORGAN) {
+            val nyquist = sampleRate * 0.5
+            var count = 0
+            while (count < CHURCH_ORGAN_RATIOS.size && frequencyHz * 0.5 * CHURCH_ORGAN_RATIOS[count] < nyquist) {
+                count++
+            }
+            count
         } else {
-            emptyList()
+            0
         }
-        churchOrganRatios = DoubleArray(partials.size) { partials[it].first }
-        churchOrganWeights = DoubleArray(partials.size) { partials[it].second }
 
         val period = sampleRate / frequencyHz
         delayLine = when (waveform) {
             AudioEngine.Waveform.STRINGS -> {
+                var seed = nextNoiseSeed()
                 val noise = DoubleArray(period.toInt().coerceAtLeast(2)) {
-                    Math.random() * 2.0 - 1.0
+                    seed = xorshift64(seed)
+                    // Map upper 53 bits uniformly into [-1.0, 1.0)
+                    ((seed ushr 11).toDouble() * (1.0 / (1L shl 53))) * 2.0 - 1.0
                 }
                 for (index in 1 until noise.size) {
                     noise[index] = noise[index] * 0.35 + noise[index - 1] * 0.65
@@ -72,8 +85,41 @@ internal class SynthVoice(
                 noise
             }
 
-            else -> DoubleArray(0)
+            else -> EMPTY_DOUBLE_ARRAY
         }
+    }
+
+    /** Advances oscillator phase state without running waveform math (used when layer gain is 0). */
+    fun advanceSilent(arpeggiated: Boolean = false) {
+        when (waveform) {
+            AudioEngine.Waveform.ELECTRIC_PIANO -> {
+                modPhase = wrapUnitPhase(modPhase + if (arpeggiated) arpeggiatedPianoModStep else pianoModStep)
+            }
+            AudioEngine.Waveform.CHURCH_ORGAN -> {
+                modPhase = wrapUnitPhase(modPhase + churchOrganModStep)
+            }
+            AudioEngine.Waveform.FLUTE -> {
+                modPhase = wrapUnitPhase(modPhase + fluteModStep)
+            }
+            AudioEngine.Waveform.MARIMBA -> {
+                marimbaBodyDecay *= marimbaBodyStep
+                marimbaOvertoneDecay *= marimbaOvertoneStep
+            }
+            AudioEngine.Waveform.VIBRAPHONE -> {
+                modPhase = wrapUnitPhase(modPhase + vibraphoneModStep)
+                vibRingDecay *= vibRingStep
+                vibModDecay *= vibModDecayStep
+                vibTremoloPhase = wrapUnitPhase(vibTremoloPhase + vibTremoloStep)
+            }
+            AudioEngine.Waveform.STRINGS -> {
+                val output = delayLine[delayPointer]
+                val next = (delayPointer + 1) % delayLine.size
+                delayLine[delayPointer] = (output + delayLine[next]) * 0.497
+                delayPointer = next
+            }
+            else -> Unit
+        }
+        phase = wrapUnitPhase(phase + phaseStep)
     }
 
     fun nextSample(
@@ -111,8 +157,8 @@ internal class SynthVoice(
 
             AudioEngine.Waveform.CHURCH_ORGAN -> {
                 var output = 0.0
-                for (index in churchOrganRatios.indices) {
-                    output += churchOrganWeights[index] * UnitSine.of(modPhase * churchOrganRatios[index])
+                for (index in 0 until churchOrganCount) {
+                    output += CHURCH_ORGAN_WEIGHTS[index] * UnitSine.of(modPhase * CHURCH_ORGAN_RATIOS[index])
                 }
                 modPhase = wrapUnitPhase(modPhase + churchOrganModStep)
                 output
@@ -136,19 +182,32 @@ internal class SynthVoice(
             }
 
             AudioEngine.Waveform.MARIMBA -> {
-                val bodyDecay = exp(-3.0 * elapsedSeconds)
-                val overtoneDecay = exp(-9.0 * elapsedSeconds)
-                0.82 * UnitSine.of(phase) * bodyDecay +
-                    0.18 * UnitSine.of(phase * 3.0) * overtoneDecay
+                if (elapsedSeconds == 0.0) {
+                    marimbaBodyDecay = 1.0
+                    marimbaOvertoneDecay = 1.0
+                }
+                val out = 0.82 * UnitSine.of(phase) * marimbaBodyDecay +
+                    0.18 * UnitSine.of(phase * 3.0) * marimbaOvertoneDecay
+                marimbaBodyDecay *= marimbaBodyStep
+                marimbaOvertoneDecay *= marimbaOvertoneStep
+                out
             }
 
             AudioEngine.Waveform.VIBRAPHONE -> {
-                val ring = exp(-0.75 * elapsedSeconds)
-                val tremolo = 0.88 + 0.12 * UnitSine.of(5.5 * elapsedSeconds)
-                val modulationIndex = 1.35 * exp(-1.6 * elapsedSeconds)
+                if (elapsedSeconds == 0.0) {
+                    vibRingDecay = 1.0
+                    vibModDecay = 1.0
+                    vibTremoloPhase = 0.0
+                }
+                val ring = vibRingDecay
+                val tremolo = 0.88 + 0.12 * UnitSine.of(vibTremoloPhase)
+                val modulationIndex = 1.35 * vibModDecay
                 val modulator = UnitSine.of(modPhase) * modulationIndex
                 val output = UnitSine.of(phase + modulator * INVERSE_TWO_PI)
                 modPhase = wrapUnitPhase(modPhase + vibraphoneModStep)
+                vibRingDecay *= vibRingStep
+                vibModDecay *= vibModDecayStep
+                vibTremoloPhase = wrapUnitPhase(vibTremoloPhase + vibTremoloStep)
                 output * ring * tremolo
             }
         }
@@ -165,6 +224,23 @@ internal class SynthVoice(
 
     private companion object {
         const val INVERSE_TWO_PI = 1.0 / (2.0 * PI)
+        val EMPTY_DOUBLE_ARRAY = DoubleArray(0)
+        val CHURCH_ORGAN_RATIOS = doubleArrayOf(1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0)
+        val CHURCH_ORGAN_WEIGHTS = doubleArrayOf(0.16, 0.44, 0.18, 0.10, 0.07, 0.035, 0.015)
+        private val noiseSeedCounter = java.util.concurrent.atomic.AtomicLong(0x9E3779B97F4A7C15UL.toLong())
+
+        fun nextNoiseSeed(): Long {
+            val s = System.nanoTime() xor noiseSeedCounter.addAndGet(0x9E3779B97F4A7C15UL.toLong())
+            return if (s != 0L) s else 0x123456789ABCDEF0L
+        }
+
+        fun xorshift64(x: Long): Long {
+            var v = x
+            v = v xor (v ushr 12)
+            v = v xor (v shl 25)
+            v = v xor (v ushr 27)
+            return v
+        }
     }
 }
 
@@ -178,9 +254,9 @@ internal object UnitSine {
 
     fun of(cycles: Double): Double {
         val position = cycles * SIZE
-        val whole = floor(position)
-        val index = whole.toLong().toInt() and (SIZE - 1)
+        val wholeLong = if (position >= 0.0) position.toLong() else floor(position).toLong()
+        val index = wholeLong.toInt() and (SIZE - 1)
         val below = table[index]
-        return below + (table[index + 1] - below) * (position - whole)
+        return below + (table[index + 1] - below) * (position - wholeLong)
     }
 }

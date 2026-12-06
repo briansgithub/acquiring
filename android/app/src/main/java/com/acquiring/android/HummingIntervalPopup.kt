@@ -30,8 +30,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -127,7 +130,9 @@ internal fun HummingIntervalPopup(
         }
     }
 
-    val pitchResult by pitchTracker.pitchFlow.collectAsState()
+    val pitchResult by remember(pitchTracker, ownsMicrophone) {
+        if (ownsMicrophone) pitchTracker.pitchFlow else NO_SIGNAL_PITCH_FLOW
+    }.collectAsState()
 
     var microphoneAction by remember { mutableStateOf<ActiveMicrophoneAction>(ActiveMicrophoneAction.Idle) }
     var recordingSlot by remember { mutableStateOf<Int?>(null) }
@@ -834,34 +839,12 @@ internal fun RowScope.HummingSlotView(
 ) {
     val isActive = isRecording || isListening
     val cardShape = RoundedCornerShape(8.dp)
-    // A tinted background alone is easy to miss on a small card beside its twin, so
-    // the live card also carries a thick ring that breathes while the microphone is on.
-    val pulseAlpha by rememberInfiniteTransition(label = "activeSingingCard").animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(ACTIVE_CARD_PULSE_MS),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "activeSingingCardAlpha"
-    )
     Box(modifier = Modifier.weight(1f).height(SINGING_CARD_HEIGHT).padding(3.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(cardShape)
                 .background(if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
-                .then(
-                    if (isActive) {
-                        Modifier.border(
-                            width = 3.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha),
-                            shape = cardShape
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
                 .pointerInput(isRecording, isInteractionEnabled) {
                     if (!isRecording && isInteractionEnabled) {
                         detectTapGestures(
@@ -933,7 +916,50 @@ internal fun RowScope.HummingSlotView(
                 }
             }
         }
+        if (isActive) {
+            ActiveSingingCardBorder(color = MaterialTheme.colorScheme.primary)
+        }
     }
+}
+
+/**
+ * Breathing border rendered only while a card owns the microphone, with its animated
+ * alpha read strictly in the draw phase so neither active nor idle cards recompose.
+ */
+@Composable
+private fun ActiveSingingCardBorder(color: Color) {
+    val pulseAlpha = rememberInfiniteTransition(label = "activeSingingCard").animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(ACTIVE_CARD_PULSE_MS),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "activeSingingCardAlpha"
+    )
+    Spacer(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val strokeWidth = 3.dp.toPx()
+                val inset = strokeWidth / 2f
+                val cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                val stroke = Stroke(width = strokeWidth)
+                val borderSize = androidx.compose.ui.geometry.Size(
+                    (size.width - strokeWidth).coerceAtLeast(0f),
+                    (size.height - strokeWidth).coerceAtLeast(0f)
+                )
+                onDrawBehind {
+                    drawRoundRect(
+                        color = color.copy(alpha = pulseAlpha.value),
+                        topLeft = Offset(inset, inset),
+                        size = borderSize,
+                        cornerRadius = cornerRadius,
+                        style = stroke
+                    )
+                }
+            }
+    )
 }
 
 private fun getPitchColor(cents: Double): Color {
@@ -954,55 +980,65 @@ internal fun PitchRollingIndicator(
     noteNameAccidentalPreference: NoteNameAccidentalPreference = NoteNameAccidentalPreference.FLATS,
     modifier: Modifier = Modifier
 ) {
-    val animatedMidi by animateFloatAsState(targetValue = midi.toFloat(), label = "MidiAnimation")
+    val animatedMidiState = animateFloatAsState(targetValue = midi.toFloat(), label = "MidiAnimation")
     val textMeasurer = rememberTextMeasurer()
-    val noteStyle = TextStyle(fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
-    val centerNoteStyle = TextStyle(fontSize = 14.sp, color = Color.White, textAlign = TextAlign.Center)
+    val pitchClassLayouts = remember(noteNameAccidentalPreference, textMeasurer) {
+        val noteStyle = TextStyle(fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+        val centerNoteStyle = TextStyle(fontSize = 14.sp, color = Color.White, textAlign = TextAlign.Center)
+        Array(12) { pc ->
+            val label = SpelledPitch.fromMidi(60 + pc, noteNameAccidentalPreference)
+                .displayName
+                .trimEnd { it.isDigit() || it == '-' }
+            textMeasurer.measure(label, noteStyle) to textMeasurer.measure(label, centerNoteStyle)
+        }
+    }
     val barColor = getPitchColor(cents)
 
     Box(modifier = modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            val animatedMidi = animatedMidiState.value
             val centerY = size.height / 2f
+            val tickWidth = 10.dp.toPx()
+            val tickStroke = 1.dp.toPx()
             clipRect {
                 val noteHeight = 24.dp.toPx()
-                
+
                 // Draw the "tape"
                 val startMidi = (animatedMidi - 5).toInt()
                 val endMidi = (animatedMidi + 5).toInt()
-                
+
                 for (m in startMidi..endMidi) {
                     val offsetFromCenter = (m - animatedMidi) * noteHeight
                     val y = centerY - offsetFromCenter
-                    
+
                     if (y > -noteHeight && y < size.height + noteHeight) {
-                        val spelled = SpelledPitch.fromMidi(m, noteNameAccidentalPreference)
-                        val label = spelled.displayName.replace(Regex("\\d+"), "")
-                        
-                        val style = if (Math.abs(m - animatedMidi) < 0.5) centerNoteStyle else noteStyle
-                        val measured = textMeasurer.measure(label, style)
-                        
+                        val isCenter = kotlin.math.abs(m - animatedMidi) < 0.5f
+                        val (normalLayout, centerLayout) = pitchClassLayouts[Math.floorMod(m, 12)]
+                        val measured = if (isCenter) centerLayout else normalLayout
+
                         drawText(
                             textLayoutResult = measured,
                             topLeft = Offset((size.width - measured.size.width) / 2f, y - measured.size.height / 2f)
                         )
-                        
+
                         // Tick marks
+                        val tickColor = if (isCenter) Color.White else Color.White.copy(alpha = 0.3f)
                         drawLine(
-                            color = if (style == centerNoteStyle) Color.White else Color.White.copy(alpha = 0.3f),
+                            color = tickColor,
                             start = Offset(0f, y),
-                            end = Offset(10.dp.toPx(), y),
-                            strokeWidth = 1.dp.toPx()
+                            end = Offset(tickWidth, y),
+                            strokeWidth = tickStroke
                         )
                         drawLine(
-                            color = if (style == centerNoteStyle) Color.White else Color.White.copy(alpha = 0.3f),
-                            start = Offset(size.width - 10.dp.toPx(), y),
+                            color = tickColor,
+                            start = Offset(size.width - tickWidth, y),
                             end = Offset(size.width, y),
-                            strokeWidth = 1.dp.toPx()
+                            strokeWidth = tickStroke
                         )
                     }
                 }
             }
-            
+
             // Center pointer lines
             drawLine(
                 color = barColor.copy(alpha = 0.9f),

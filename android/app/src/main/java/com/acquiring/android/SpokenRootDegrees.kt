@@ -1,6 +1,7 @@
 package com.acquiring.android
 
 import android.content.res.Resources
+import android.os.Process
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,10 +10,12 @@ import kotlinx.serialization.json.intOrNull
 import sonic.Sonic
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -116,33 +119,156 @@ internal class SpokenRootDegreeClips(
     private val modes: Map<String, List<ShortArray>> = emptyMap(),
     private val resources: Resources? = null
 ) {
-    private val lazyPitched = mutableMapOf<Int, List<ShortArray>>()
-    private val lazyModes = mutableMapOf<Int, List<ShortArray>>()
+    private val lazyPitched = ConcurrentHashMap<Int, List<ShortArray>>()
+    private val lazyModes = ConcurrentHashMap<Int, List<ShortArray>>()
+    private val inFlight = ConcurrentHashMap.newKeySet<Int>()
 
-    @Synchronized
-    private fun loadPitched(resId: Int): List<ShortArray>? {
+    private fun loadPitched(resId: Int, allowDiskIo: Boolean = true): List<ShortArray>? {
+        lazyPitched[resId]?.let { return it }
         val res = resources ?: return null
-        return lazyPitched.getOrPut(resId) { res.openPitchedVoiceClips(resId, SPOKEN_ROOT_DEGREE_PITCHES.count()) }
+        if (!allowDiskIo) {
+            prewarmResourceAsync(resId, isMode = false)
+            return null
+        }
+        return lazyPitched.computeIfAbsent(resId) {
+            res.openPitchedVoiceClips(it, SPOKEN_ROOT_DEGREE_PITCHES.count())
+        }
     }
 
-    @Synchronized
-    private fun loadMode(resId: Int): List<ShortArray>? {
+    private fun loadMode(resId: Int, allowDiskIo: Boolean = true): List<ShortArray>? {
+        lazyModes[resId]?.let { return it }
         val res = resources ?: return null
-        return lazyModes.getOrPut(resId) { res.openModeVoiceClips(resId) }
+        if (!allowDiskIo) {
+            prewarmResourceAsync(resId, isMode = true)
+            return null
+        }
+        return lazyModes.computeIfAbsent(resId) { res.openModeVoiceClips(it) }
     }
 
-    fun parts(phrase: SpokenPhrase): List<ShortArray>? {
+    private fun prewarmResourceAsync(resId: Int, isMode: Boolean) {
+        val res = resources ?: return
+        if (!inFlight.add(resId)) return
+        VOICE_LOAD_EXECUTOR.execute {
+            try {
+                if (isMode) {
+                    lazyModes.computeIfAbsent(resId) { res.openModeVoiceClips(it) }
+                } else {
+                    lazyPitched.computeIfAbsent(resId) {
+                        res.openPitchedVoiceClips(it, SPOKEN_ROOT_DEGREE_PITCHES.count())
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                inFlight.remove(resId)
+            }
+        }
+    }
+
+    /**
+     * Synchronously preloads only the clips needed by [events] for [cue] before AudioTrack.play()
+     * starts (called in PlaybackEngine.prime, never during real-time renderSamples).
+     */
+    fun prewarmForEvents(
+        events: List<PlaybackTimelineEvent>,
+        cue: PlaybackRootDegreeCue = PlaybackRootDegreeCue.SUNG_NUMBER_WITH_DETAILS,
+        useRelativeIonian: Boolean = false
+    ) {
+        if (resources == null || !cue.usesVoice) return
+        val pitchedIds = LinkedHashSet<Int>()
+        val modeIds = LinkedHashSet<Int>()
+        collectRequiredResourceIds(events, cue, useRelativeIonian, pitchedIds, modeIds)
+        for (id in pitchedIds) loadPitched(id, allowDiskIo = true)
+        for (id in modeIds) loadMode(id, allowDiskIo = true)
+    }
+
+    /**
+     * Asynchronously preloads the clips needed by [events] for [cue] on the background loader
+     * thread (used when voice cues are toggled on mid-playback without blocking the RT thread).
+     */
+    fun prewarmForEventsAsync(
+        events: List<PlaybackTimelineEvent>,
+        cue: PlaybackRootDegreeCue,
+        useRelativeIonian: Boolean
+    ) {
+        if (resources == null || !cue.usesVoice) return
+        val pitchedIds = LinkedHashSet<Int>()
+        val modeIds = LinkedHashSet<Int>()
+        collectRequiredResourceIds(events, cue, useRelativeIonian, pitchedIds, modeIds)
+        for (id in pitchedIds) {
+            if (!lazyPitched.containsKey(id)) prewarmResourceAsync(id, isMode = false)
+        }
+        for (id in modeIds) {
+            if (!lazyModes.containsKey(id)) prewarmResourceAsync(id, isMode = true)
+        }
+    }
+
+    private fun collectRequiredResourceIds(
+        events: List<PlaybackTimelineEvent>,
+        cue: PlaybackRootDegreeCue,
+        useRelativeIonian: Boolean,
+        pitchedIds: MutableSet<Int>,
+        modeIds: MutableSet<Int>
+    ) {
+        if (cue.speaksMelodyFunction) {
+            for (event in events) {
+                event.spokenMelodyCue?.let { cueName ->
+                    if (cue != PlaybackRootDegreeCue.MELODY_CHORD_TONE || isSpokenMelodyChordTone(cueName)) {
+                        SPOKEN_MELODY_FUNCTION_IDS[cueName]?.let(pitchedIds::add)
+                    }
+                }
+            }
+            return
+        }
+        if (!cue.speaksRootDegree) return
+        val includeSuffix = cue == PlaybackRootDegreeCue.SUNG_NUMBER_WITH_DETAILS
+        var firstScale: String? = null
+        var hasScaleChange = false
+        for (event in events) {
+            if (event.layer != PlaybackAudioLayer.CHORD) continue
+            if (useRelativeIonian) {
+                event.relativeMajorRootDegree?.let { deg ->
+                    DEGREE_RESOURCE_IDS.getOrNull(deg.degree - 1)?.let(pitchedIds::add)
+                    if (deg.alteration < 0) pitchedIds.add(ACCIDENTAL_RESOURCE_IDS[0])
+                    else if (deg.alteration > 0) pitchedIds.add(ACCIDENTAL_RESOURCE_IDS[1])
+                }
+            } else {
+                event.rootDegree?.let { deg ->
+                    DEGREE_RESOURCE_IDS.getOrNull(deg - 1)?.let(pitchedIds::add)
+                }
+                if (event.rootDegreeAlteration < 0) pitchedIds.add(ACCIDENTAL_RESOURCE_IDS[0])
+                else if (event.rootDegreeAlteration > 0) pitchedIds.add(ACCIDENTAL_RESOURCE_IDS[1])
+                val scale = event.keyScale
+                if (scale != null) {
+                    if (firstScale == null) firstScale = scale
+                    else if (firstScale != scale) hasScaleChange = true
+                }
+            }
+            if (includeSuffix) {
+                event.spokenChordSuffix?.let { pitchedIds.add(it.resourceId) }
+            }
+        }
+        if (!useRelativeIonian && hasScaleChange) {
+            for (event in events) {
+                if (event.layer != PlaybackAudioLayer.CHORD) continue
+                event.keyScale?.let { scale ->
+                    SPOKEN_MODE_IDS[spokenModeName(scale)]?.let(modeIds::add)
+                }
+            }
+        }
+    }
+
+    fun parts(phrase: SpokenPhrase, allowDiskIo: Boolean = false): List<ShortArray>? {
         val pitch = samplePitch(phrase.midi) - SPOKEN_ROOT_DEGREE_PITCHES.first
         val numberBank = numbers.getOrNull(phrase.degree.degree - 1)
-            ?: DEGREE_RESOURCE_IDS.getOrNull(phrase.degree.degree - 1)?.let(::loadPitched)
+            ?: DEGREE_RESOURCE_IDS.getOrNull(phrase.degree.degree - 1)?.let { loadPitched(it, allowDiskIo) }
             ?: return null
         val number = numberBank.getOrNull(pitch) ?: return null
         val alteration = phrase.degree.alteration
         val accidentalIndex = if (alteration < 0) 0 else 1
         val accidentalBank = accidentals.getOrNull(accidentalIndex)
-            ?: ACCIDENTAL_RESOURCE_IDS.getOrNull(accidentalIndex)?.let(::loadPitched)
+            ?: ACCIDENTAL_RESOURCE_IDS.getOrNull(accidentalIndex)?.let { loadPitched(it, allowDiskIo) }
         val accidental = if (alteration != 0) accidentalBank?.getOrNull(pitch) else null
-        val suffixBank = phrase.suffix?.let { s -> suffixes[s] ?: loadPitched(s.resourceId) }
+        val suffixBank = phrase.suffix?.let { s -> suffixes[s] ?: loadPitched(s.resourceId, allowDiskIo) }
         val suffix = suffixBank?.getOrNull(pitch)
         return buildList {
             if (accidental != null) repeat(abs(alteration)) { add(accidental) }
@@ -151,14 +277,14 @@ internal class SpokenRootDegreeClips(
         }
     }
 
-    fun functionClip(cue: String, midi: Int): ShortArray? {
+    fun functionClip(cue: String, midi: Int, allowDiskIo: Boolean = false): ShortArray? {
         val pitch = samplePitch(midi) - SPOKEN_ROOT_DEGREE_PITCHES.first
-        val bank = functions[cue] ?: SPOKEN_MELODY_FUNCTION_IDS[cue]?.let(::loadPitched) ?: return null
+        val bank = functions[cue] ?: SPOKEN_MELODY_FUNCTION_IDS[cue]?.let { loadPitched(it, allowDiskIo) } ?: return null
         return bank.getOrNull(pitch)
     }
 
-    fun modeClip(name: String, tonicMidi: Int = SPOKEN_KEY_LOW_MIDI): ShortArray? {
-        val bank = modes[name] ?: SPOKEN_MODE_IDS[name]?.let(::loadMode) ?: return null
+    fun modeClip(name: String, tonicMidi: Int = SPOKEN_KEY_LOW_MIDI, allowDiskIo: Boolean = false): ShortArray? {
+        val bank = modes[name] ?: SPOKEN_MODE_IDS[name]?.let { loadMode(it, allowDiskIo) } ?: return null
         if (bank.isEmpty()) return null
         if (bank.size == 1) return bank[0]
         val index = (spokenKeyTonicMidi(tonicMidi) - SPOKEN_KEY_LOW_MIDI).coerceIn(0, bank.lastIndex)
@@ -166,6 +292,41 @@ internal class SpokenRootDegreeClips(
     }
 
     fun samplePitch(midi: Int): Int = foldSpokenVoiceMidi(midi, SPOKEN_ROOT_DEGREE_PITCHES)
+
+    /** Releases lazily decoded raw PCM banks under memory pressure (safe while idle). */
+    fun clearCaches() {
+        lazyPitched.clear()
+        lazyModes.clear()
+    }
+}
+
+private val SEAM_FADE_OUT = DoubleArray(SPOKEN_SEAM_CROSSFADE_FRAMES) { j ->
+    cos((j + 0.5) / SPOKEN_SEAM_CROSSFADE_FRAMES * PI * 0.5)
+}
+
+private val SEAM_FADE_IN = DoubleArray(SPOKEN_SEAM_CROSSFADE_FRAMES) { j ->
+    sin((j + 0.5) / SPOKEN_SEAM_CROSSFADE_FRAMES * PI * 0.5)
+}
+
+private val VOICE_LOAD_EXECUTOR: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    Thread({
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+        runnable.run()
+    }, "spoken-voice-loader").apply { isDaemon = true }
+}
+
+/** Computes the exact concatenated frame count without allocating PCM buffers. */
+internal fun concatenatedSpokenFrameCount(
+    parts: List<ShortArray>,
+    crossfadeFrames: Int = SPOKEN_SEAM_CROSSFADE_FRAMES
+): Int {
+    if (parts.isEmpty()) return 0
+    var totalFrames = parts[0].size
+    for (i in 1 until parts.size) {
+        val overlap = minOf(crossfadeFrames, parts[i - 1].size / 4, parts[i].size / 4).coerceAtLeast(0)
+        totalFrames += parts[i].size - overlap
+    }
+    return totalFrames
 }
 
 /** Concatenates [parts] with a short equal-power crossfade so multi-word cues flow smoothly. */
@@ -189,10 +350,10 @@ internal fun concatenateSpokenParts(
         val next = parts[i]
         val overlap = overlaps[i - 1]
         val seamStart = writePos - overlap
+        val useLut = overlap == SPOKEN_SEAM_CROSSFADE_FRAMES
         for (j in 0 until overlap) {
-            val t = (j + 0.5) / overlap
-            val fadeOut = cos(t * PI * 0.5)
-            val fadeIn = sin(t * PI * 0.5)
+            val fadeOut = if (useLut) SEAM_FADE_OUT[j] else cos((j + 0.5) / overlap * PI * 0.5)
+            val fadeIn = if (useLut) SEAM_FADE_IN[j] else sin((j + 0.5) / overlap * PI * 0.5)
             val mixed = (output[seamStart + j] * fadeOut + next[j] * fadeIn).roundToInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             output[seamStart + j] = mixed.toShort()
@@ -211,18 +372,19 @@ internal class SpokenPhraseCache(private val clips: SpokenRootDegreeClips) {
     private val samples = LinkedHashMap<Key, ShortArray>(16, 0.75f, true)
     private val functionSamples = LinkedHashMap<FunctionKey, ShortArray>(16, 0.75f, true)
     private var cachedFrames = 0
+    private var cachedFunctionFrames = 0
 
     fun prepare(requested: SpokenPhrase, durationBeats: Double, bpm: Double): ShortArray? {
         if (bpm <= 0) return null
         val phrase = requested.copy(midi = foldSpokenVoiceMidi(requested.midi))
         val parts = clips.parts(phrase) ?: return null
-        val source = concatenateSpokenParts(parts)
-        val naturalFrames = source.size
+        val naturalFrames = concatenatedSpokenFrameCount(parts)
         val chordFrames = (durationBeats * 60 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE / bpm).roundToInt()
         if (chordFrames <= 0 || naturalFrames == 0) return null
         val target = boundedSpokenTargetFrames(naturalFrames, chordFrames)
         val key = Key(phrase, target)
         samples[key]?.let { return it }
+        val source = concatenateSpokenParts(parts)
         val output = stretchClip(source, target)
         val budget = 48 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE
         if (output.size <= budget) {
@@ -249,12 +411,13 @@ internal class SpokenPhraseCache(private val clips: SpokenRootDegreeClips) {
         val output = stretchClip(clip, target)
         val budget = 48 * SPOKEN_ROOT_DEGREE_SAMPLE_RATE
         if (output.size <= budget) {
-            while (functionSamples.values.sumOf { it.size } + output.size > budget && functionSamples.isNotEmpty()) {
+            while (cachedFunctionFrames + output.size > budget && functionSamples.isNotEmpty()) {
                 val oldest = functionSamples.entries.iterator()
-                oldest.next()
+                cachedFunctionFrames -= oldest.next().value.size
                 oldest.remove()
             }
             functionSamples[key] = output
+            cachedFunctionFrames += output.size
         }
         return output
     }
@@ -366,27 +529,26 @@ internal val SPOKEN_MODE_NAMES: List<Pair<String, Int>> = listOf(
 
 private val SPOKEN_MODE_IDS: Map<String, Int> = SPOKEN_MODE_NAMES.toMap()
 
-private fun Resources.openPitchedVoiceClips(id: Int, count: Int): List<ShortArray> =
-    openVoiceClip(id).let { clip ->
-        require(clip.size % count == 0)
-        val frames = clip.size / count
-        List(count) { index -> clip.copyOfRange(index * frames, (index + 1) * frames) }
-    }
-
-private fun Resources.openModeVoiceClips(id: Int): List<ShortArray> =
-    openVoiceClip(id).let { clip ->
-        // Support both 12-note pre-pitched mode banks (C3..B3) and legacy single-take clips.
-        if (clip.size >= SPOKEN_KEY_PITCH_COUNT * 2_400 && clip.size % SPOKEN_KEY_PITCH_COUNT == 0) {
-            val frames = clip.size / SPOKEN_KEY_PITCH_COUNT
-            List(SPOKEN_KEY_PITCH_COUNT) { index -> clip.copyOfRange(index * frames, (index + 1) * frames) }
-        } else {
-            listOf(clip)
-        }
-    }
-
-private fun Resources.openVoiceClip(id: Int): ShortArray {
+private fun Resources.openPitchedVoiceClips(id: Int, count: Int): List<ShortArray> {
     val bytes = openRawResource(id).use { it.readBytes() }
     require(bytes.isNotEmpty() && bytes.size % Short.SIZE_BYTES == 0)
-    val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-    return ShortArray(bytes.size / Short.SIZE_BYTES) { buffer.short }
+    val totalSamples = bytes.size / Short.SIZE_BYTES
+    require(totalSamples % count == 0)
+    val frames = totalSamples / count
+    val shortBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    return List(count) { ShortArray(frames).also(shortBuffer::get) }
+}
+
+private fun Resources.openModeVoiceClips(id: Int): List<ShortArray> {
+    val bytes = openRawResource(id).use { it.readBytes() }
+    require(bytes.isNotEmpty() && bytes.size % Short.SIZE_BYTES == 0)
+    val totalSamples = bytes.size / Short.SIZE_BYTES
+    val shortBuffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    // Support both 12-note pre-pitched mode banks (C3..B3) and legacy single-take clips.
+    return if (totalSamples >= SPOKEN_KEY_PITCH_COUNT * 2_400 && totalSamples % SPOKEN_KEY_PITCH_COUNT == 0) {
+        val frames = totalSamples / SPOKEN_KEY_PITCH_COUNT
+        List(SPOKEN_KEY_PITCH_COUNT) { ShortArray(frames).also(shortBuffer::get) }
+    } else {
+        listOf(ShortArray(totalSamples).also(shortBuffer::get))
+    }
 }

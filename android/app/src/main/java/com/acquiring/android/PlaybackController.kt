@@ -28,11 +28,9 @@ private const val BACKGROUND_PREFS = "playback_background_v1"
 private const val BACKGROUND_KEY = "enabled"
 
 internal object PlaybackController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
 
     private var engine: PlaybackEngine? = null
-    private var mirror: Job? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var holdsFocus = false
@@ -182,12 +180,13 @@ internal object PlaybackController {
             if (existing != null) {
                 existing
             } else {
-                val created = PlaybackEngine(newConfig, spokenRootDegrees = spokenRootDegrees)
+                val created = PlaybackEngine(
+                    newConfig,
+                    spokenRootDegrees = spokenRootDegrees,
+                    mutableState = mutableState
+                )
                 engine = created
                 created.setPlayheadVisible(playheadVisible)
-                mirror = scope.launch {
-                    created.state.collect { mutableState.value = it }
-                }
                 created
             }
         }
@@ -263,6 +262,14 @@ internal object PlaybackController {
         AudioDiagnostics.record("playback.reset")
         engine?.reset()
         abandonFocus()
+    }
+
+    /** Releases cached voice PCM banks when memory is tight and playback is idle. */
+    fun trimVoiceCaches() {
+        synchronized(lock) {
+            if (engine?.isPlaybackRequested == true) return
+            spokenRootDegrees.clearCaches()
+        }
     }
 
     private fun pauseAndClearResume(abandonAudioFocus: Boolean) {

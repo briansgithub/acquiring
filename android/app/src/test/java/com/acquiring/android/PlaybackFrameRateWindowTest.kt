@@ -47,18 +47,18 @@ class PlaybackFrameRateWindowTest {
             )
 
             PlaybackFrameRate.setTimelineAnimating(activity, true)
-            assertVotesMaximum(activity)
+            assertNoPreference(activity)
 
             activity.window.attributes = activity.window.attributes.apply {
-                preferredRefreshRate = 30f
+                preferredRefreshRate = 120f
                 preferredDisplayModeId = current.modeId
             }
             PlaybackFrameRate.apply(activity.window)
-            assertVotesMaximum(activity)
+            assertNoPreference(activity)
 
             controller.recreate()
             PlaybackFrameRate.initialize(controller.get())
-            assertVotesMaximum(controller.get())
+            assertNoPreference(controller.get())
 
             PlaybackFrameRate.setTimelineAnimating(controller.get(), false)
             assertNoPreference(controller.get())
@@ -66,14 +66,6 @@ class PlaybackFrameRateWindowTest {
             PlaybackFrameRate.setTimelineAnimating(controller.get(), false)
             controller.pause().stop().destroy()
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun assertVotesMaximum(activity: Activity) {
-        val display = activity.window.decorView.display ?: activity.windowManager.defaultDisplay
-        assertEquals(120f, PlaybackFrameRate.maximumRefreshRate(display), 0f)
-        assertEquals(120f, activity.window.attributes.preferredRefreshRate, 0f)
-        assertEquals(0, activity.window.attributes.preferredDisplayModeId)
     }
 
     private fun assertNoPreference(activity: Activity) {

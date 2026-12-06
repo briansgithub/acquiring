@@ -159,6 +159,7 @@ class MicrophonePitchTracker(
 
             val buffer = ShortArray(analysisWindowSize + analysisHopSize)
             val rollingBuffer = ShortArray(analysisWindowSize)
+            val yinScratch = PitchDetector.YinScratchBuffers(analysisWindowSize)
             var writeIdx = 0
 
             val smoother = PitchSmoother(currentTargetMidi, trackingMode)
@@ -199,7 +200,9 @@ class MicrophonePitchTracker(
                             sampleRate,
                             threshold = 0.15,
                             minFreq = 65.0,
-                            maxFreq = 1000.0
+                            maxFreq = 1000.0,
+                            minRms = MIN_SIGNAL_RMS,
+                            scratch = yinScratch
                         )
 
                         processEstimate(estimate, currentTargetMidi) { result ->
@@ -238,7 +241,7 @@ class MicrophonePitchTracker(
                     _pitchFlow.value = PitchResult.Error("Audio read error: $read")
                     break
                 }
-                yield()
+                ensureActive()
             }
         } catch (e: CancellationException) {
             throw e
@@ -288,7 +291,7 @@ class MicrophonePitchTracker(
         onResult: (PitchResult) -> Unit
     ) {
         // RMS/noise-floor gating: Very sensitive thresholds
-        if (estimate.rms < 0.0005 || estimate.frequencyHz <= 0.0 || estimate.confidence < 0.4) {
+        if (estimate.rms < MIN_SIGNAL_RMS || estimate.frequencyHz <= 0.0 || estimate.confidence < 0.4) {
             onResult(PitchResult.NoSignal)
             return
         }
@@ -317,5 +320,6 @@ class MicrophonePitchTracker(
         const val TAG = "PitchTracker"
         const val BYTES_PER_SAMPLE = 2
         const val HOP_BUFFER_MULTIPLE = 8
+        const val MIN_SIGNAL_RMS = 0.0005
     }
 }
