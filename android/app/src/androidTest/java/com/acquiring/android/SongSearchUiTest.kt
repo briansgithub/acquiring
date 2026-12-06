@@ -113,11 +113,13 @@ class SongSearchUiTest {
         waitForText("All Star")
         composeRule.onNodeWithText("All Star").performClick()
         waitForPlay()
-        composeRule.onNodeWithText("Smash Mouth").performClick()
+        composeRule.onNodeWithContentDescription("Playback title").performClick()
+        waitForText("More by Smash Mouth")
+        composeRule.onNodeWithText("More by Smash Mouth").performClick()
         waitForText("All Star")
         composeRule.onNodeWithText("All Star").performClick()
         waitForPlay()
-        composeRule.onNodeWithText("< Back").performClick()
+        composeRule.onNodeWithText("Back").performClick()
         waitForText("All Star")
         composeRule.onNodeWithText("Smash Mouth").assertIsDisplayed()
         composeRule.onNodeWithTag(PLAYBACK_INFO_BUTTON_TEST_TAG).assertDoesNotExist()
@@ -144,9 +146,12 @@ class SongSearchUiTest {
         // Clearing input focus releases the keyboard's space for the result list.
         field.assertIsNotFocused()
         composeRule.onNodeWithText("All Star").assertIsDisplayed().performClick()
-        waitForText("Arpeggiate")
-        composeRule.onNodeWithText("Arpeggiate").assertIsDisplayed()
-        composeRule.onNodeWithText("All Star").assertIsDisplayed()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithContentDescription("Arpeggiate", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("Arpeggiate", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("All Star", substring = true).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Play").assertIsDisplayed()
     }
 

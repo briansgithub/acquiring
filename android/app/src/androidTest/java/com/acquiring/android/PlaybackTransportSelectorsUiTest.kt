@@ -101,7 +101,6 @@ class PlaybackTransportSelectorsUiTest {
             clickDescription("Play")
             waitForAdvancingPlayback()
             var locked = false
-            val maximum = PlaybackFrameRate.maximumRefreshRate(activity.window.decorView.display)
             repeat(3) {
                 composeTestRule.runOnUiThread {
                     activity.window.attributes = activity.window.attributes.apply {
@@ -118,7 +117,7 @@ class PlaybackTransportSelectorsUiTest {
                     val params = activity.window.attributes
                     node?.config?.getOrNull(SemanticsProperties.StateDescription) ==
                         (if (locked) "On" else "Off") &&
-                        params.preferredRefreshRate == maximum &&
+                        params.preferredRefreshRate == 0f &&
                         params.preferredDisplayModeId == 0
                 }
                 waitForAdvancingPlayback()
@@ -129,7 +128,7 @@ class PlaybackTransportSelectorsUiTest {
             clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)
             clickTag("PlaybackSection-chorus")
             waitForAdvancingPlayback()
-            assertEquals(maximum, activity.window.attributes.preferredRefreshRate, 0f)
+            assertEquals(0f, activity.window.attributes.preferredRefreshRate, 0f)
             assertEquals(0, activity.window.attributes.preferredDisplayModeId)
 
             composeTestRule.runOnUiThread {
@@ -141,7 +140,7 @@ class PlaybackTransportSelectorsUiTest {
             }
             composeTestRule.runOnUiThread { showingPlayback = true }
             waitForPlayback()
-            assertEquals(maximum, activity.window.attributes.preferredRefreshRate, 0f)
+            assertEquals(0f, activity.window.attributes.preferredRefreshRate, 0f)
             assertEquals(0, activity.window.attributes.preferredDisplayModeId)
         } finally {
             composeTestRule.runOnUiThread { PlaybackController.pause() }

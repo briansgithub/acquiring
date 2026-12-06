@@ -308,7 +308,7 @@ class AuralCatalogDeviceTest {
             val rank=catalog.Ranking(settings,emptyList(),emptySet())
             val first=rank.page(10); val second=rank.page(10)
             assertEquals(20,(first+second).map { it.target.id }.distinct().size)
-            assertEquals((first+second).sortedWith(AuralCatalog.rowOrder).map { it.target.id },(first+second).map { it.target.id })
+            assertEquals((first+second).sortedWith(AuralCatalog.rowOrder(settings.sortOrder)).map { it.target.id },(first+second).map { it.target.id })
             val ranked=SystemClock.elapsedRealtime()
             var prepared=0
             for(row in first.take(4)) {
@@ -363,7 +363,7 @@ class AuralCatalogDeviceTest {
                 assertEquals(60,rows.size)
                 assertEquals(60,rows.map { it.target.id }.distinct().size)
                 assertTrue(rows.all { !auralReduceLoop(it.target.tokens).redundant })
-                assertEquals(rows.sortedWith(AuralCatalog.rowOrder),rows)
+                assertEquals(rows.sortedWith(AuralCatalog.rowOrder(settings.sortOrder)),rows)
             } finally { rank.close() }
             var repeated:List<String>?=null
             android.database.sqlite.SQLiteDatabase.openDatabase(file.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
