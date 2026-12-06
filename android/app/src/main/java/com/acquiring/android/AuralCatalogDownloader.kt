@@ -11,7 +11,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -26,6 +25,11 @@ object AuralCatalogDownloader {
     private val supportedSchemas = setOf("aural-catalog-1", "aural-catalog-2", "aural-catalog-3")
     private val requiredFiles = listOf("aural-catalog.db", "aural-evidence.db", "aural-popularity.db")
     private val json = Json { ignoreUnknownKeys = true }
+    private const val PREFS = "aural_catalog_downloader_v1"
+    private const val KEY_LAST_CHECKED_MS = "lastCheckedAtMs"
+    private const val KEY_FINGERPRINT = "bundleFingerprint"
+    private const val KEY_ETAG = "manifestEtag"
+    private const val CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
 
     @Serializable internal data class Bundle(
         val schemaVersion: String,
@@ -62,20 +66,47 @@ object AuralCatalogDownloader {
         onProgress: (String) -> Unit
     ): Result<Boolean> = withContext(Dispatchers.IO) { installMutex.withLock {
         runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val localFingerprint = bundleFingerprint(context)
+            val verifiedLocal = localFingerprint != null &&
+                prefs.getString(KEY_FINGERPRINT, null) == localFingerprint
+            if (!force && verifiedLocal) {
+                val lastChecked = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
+                if (lastChecked > 0L && now >= lastChecked && now - lastChecked < CHECK_INTERVAL_MS) {
+                    onProgress("Progression catalog is ready")
+                    return@runCatching false
+                }
+            }
+
             onProgress("Checking progression catalog…")
-            val client = OkHttpClient()
-            val manifest = client.newCall(Request.Builder().url(MANIFEST_URL).build()).execute().use { response ->
+            val requestBuilder = Request.Builder().url(MANIFEST_URL)
+            if (!force && verifiedLocal) {
+                prefs.getString(KEY_ETAG, null)?.takeIf { it.isNotBlank() }?.let { etag ->
+                    requestBuilder.header("If-None-Match", etag)
+                }
+            }
+            var manifestEtag: String? = null
+            val manifest = AppHttpClient.client.newCall(requestBuilder.build()).execute().use { response ->
+                if (response.code == 304 && !force && verifiedLocal) {
+                    prefs.edit().putLong(KEY_LAST_CHECKED_MS, now).apply()
+                    onProgress("Progression catalog is ready")
+                    return@runCatching false
+                }
                 check(response.isSuccessful) { "Catalog update failed: HTTP ${response.code}" }
+                manifestEtag = response.header("ETag")
                 json.decodeFromString<Bundle>(requireNotNull(response.body).string())
             }
             check(manifest.schemaVersion in supportedSchemas) { "Unsupported progression catalog version" }
             val entries = manifest.files.associateBy { it.name }
             check(entries.keys.containsAll(requiredFiles)) { "Catalog update is incomplete" }
             if (installedBundleIsNewer(context, manifest)) {
+                recordVerifiedBundle(prefs, localFingerprint, manifestEtag, now)
                 onProgress("Newer progression catalog is ready")
                 return@runCatching false
             }
             if (!force && installedBundleMatches(context, manifest)) {
+                recordVerifiedBundle(prefs, localFingerprint, manifestEtag, now)
                 onProgress("Progression catalog is ready")
                 return@runCatching false
             }
@@ -87,7 +118,7 @@ object AuralCatalogDownloader {
                     val target = File(context.filesDir, "$name.installing")
                     target.delete()
                     staged += entry to target
-                    client.newCall(Request.Builder().url(entry.url).build()).execute().use { response ->
+                    AppHttpClient.client.newCall(Request.Builder().url(entry.url).build()).execute().use { response ->
                         check(response.isSuccessful) { "Catalog download failed: HTTP ${response.code}" }
                         val body = requireNotNull(response.body)
                         var read = 0L
@@ -150,6 +181,7 @@ object AuralCatalogDownloader {
                         throw error
                     }
                 }
+                recordVerifiedBundle(prefs, bundleFingerprint(context), manifestEtag, System.currentTimeMillis())
                 true
             } catch (error: Throwable) {
                 staged.forEach { (_, file) -> file.delete() }
@@ -185,6 +217,32 @@ object AuralCatalogDownloader {
         validate(requiredFiles.associateWith { File(context.filesDir, it) }, installed["snapshot_id"] ?: return@runCatching false)
         true
     }.getOrDefault(false)
+
+    private fun bundleFingerprint(context: Context): String? {
+        val parts = ArrayList<String>(requiredFiles.size)
+        for (name in requiredFiles) {
+            val file = File(context.filesDir, name)
+            if (!file.isFile) return null
+            parts += "$name:${file.length()}:${file.lastModified()}"
+        }
+        return parts.joinToString("|")
+    }
+
+    private fun recordVerifiedBundle(
+        prefs: android.content.SharedPreferences,
+        fingerprint: String?,
+        etag: String?,
+        checkedAtMs: Long
+    ) {
+        if (fingerprint == null) return
+        prefs.edit()
+            .putString(KEY_FINGERPRINT, fingerprint)
+            .putLong(KEY_LAST_CHECKED_MS, checkedAtMs)
+            .apply {
+                if (!etag.isNullOrBlank()) putString(KEY_ETAG, etag)
+            }
+            .apply()
+    }
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

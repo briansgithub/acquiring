@@ -94,6 +94,7 @@ internal class ScaleDegreePainter(
     ).apply {
         textAlign = Paint.Align.LEFT
     }
+    private val reusableFontMetrics = Paint.FontMetrics()
 
     private val measureCache = object :
         LinkedHashMap<MeasureKey, MeasuredScaleDegree>(64, 0.75f, true) {
@@ -164,6 +165,21 @@ internal class ScaleDegreePainter(
         ).also { measureCache[cacheKey] = it }
     }
 
+    private data class FitKey(
+        val source: String,
+        val minBits: Int,
+        val maxBits: Int,
+        val widthPx: Int,
+        val heightPx: Int
+    )
+
+    private val fitCache = object :
+        LinkedHashMap<FitKey, MeasuredScaleDegree?>(128, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<FitKey, MeasuredScaleDegree?>?
+        ): Boolean = size > 512
+    }
+
     fun fit(
         source: String,
         minFontSizePx: Float,
@@ -172,6 +188,14 @@ internal class ScaleDegreePainter(
         maxHeightPx: Float
     ): MeasuredScaleDegree? {
         if (maxWidthPx <= 0f || maxHeightPx <= 0f) return null
+        val key = FitKey(
+            source = source,
+            minBits = minFontSizePx.toBits(),
+            maxBits = maxFontSizePx.toBits(),
+            widthPx = maxWidthPx.toInt(),
+            heightPx = maxHeightPx.toInt()
+        )
+        if (fitCache.containsKey(key)) return fitCache[key]
         val label = ScaleDegreeLabel.parse(source)
 
         fun fits(layout: MeasuredScaleDegree): Boolean {
@@ -179,11 +203,21 @@ internal class ScaleDegreePainter(
             return layout.widthPx + safety <= maxWidthPx && layout.heightPx + safety <= maxHeightPx
         }
 
+        val clampedMax = max(minFontSizePx, maxFontSizePx)
+        val maximum = measure(label, clampedMax)
+        if (fits(maximum)) {
+            fitCache[key] = maximum
+            return maximum
+        }
+
         val minimum = measure(label, minFontSizePx)
-        if (!fits(minimum)) return null
+        if (!fits(minimum)) {
+            fitCache[key] = null
+            return null
+        }
 
         var low = minFontSizePx
-        var high = max(minFontSizePx, maxFontSizePx)
+        var high = clampedMax
         var best = minimum
         repeat(12) {
             val middle = (low + high) / 2f
@@ -195,6 +229,7 @@ internal class ScaleDegreePainter(
                 high = middle
             }
         }
+        fitCache[key] = best
         return best
     }
 
@@ -210,28 +245,31 @@ internal class ScaleDegreePainter(
 
         if (layout.label.prefix.isNotEmpty()) {
             configureAccidentalPaint(layout.fontSizePx, color)
+            paint.getFontMetrics(reusableFontMetrics)
             canvas.drawText(
                 layout.label.prefix,
                 left + layout.prefixX,
-                baselineForMiddle(degreeCenterY, paint.fontMetrics),
+                baselineForMiddle(degreeCenterY, reusableFontMetrics),
                 paint
             )
         }
 
         configureDegreePaint(layout.fontSizePx, color)
+        paint.getFontMetrics(reusableFontMetrics)
         canvas.drawText(
             layout.label.degree,
             left + layout.degreeCenterX - layout.degreeWidthPx / 2f,
-            baselineForMiddle(degreeCenterY, paint.fontMetrics),
+            baselineForMiddle(degreeCenterY, reusableFontMetrics),
             paint
         )
 
         if (layout.label.suffix.isNotEmpty()) {
             configureAccidentalPaint(layout.fontSizePx, color)
+            paint.getFontMetrics(reusableFontMetrics)
             canvas.drawText(
                 layout.label.suffix,
                 left + layout.suffixX,
-                baselineForMiddle(degreeCenterY, paint.fontMetrics),
+                baselineForMiddle(degreeCenterY, reusableFontMetrics),
                 paint
             )
         }
@@ -294,6 +332,9 @@ internal class ScaleDegreePainter(
     }
 }
 
+private val SHARED_SCALE_DEGREE_PAINTER: ThreadLocal<ScaleDegreePainter> =
+    ThreadLocal.withInitial { ScaleDegreePainter() }
+
 @Composable
 internal fun ScaleDegreeText(
     label: String,
@@ -304,7 +345,7 @@ internal fun ScaleDegreeText(
     fitToBounds: Boolean = true
 ) {
     val density = LocalDensity.current
-    val painter = remember { ScaleDegreePainter() }
+    val painter = SHARED_SCALE_DEGREE_PAINTER.get()!!
     val resolvedColor = if (color == Color.Unspecified) {
         androidx.compose.material3.LocalContentColor.current
     } else {

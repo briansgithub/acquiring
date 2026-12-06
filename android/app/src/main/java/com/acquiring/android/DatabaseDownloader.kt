@@ -5,12 +5,15 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -38,10 +41,9 @@ object DatabaseDownloader {
 
         try {
             onProgress("Connecting to catalog download...")
-            val client = OkHttpClient()
             val request = Request.Builder().url(url).build()
 
-            client.newCall(request).execute().use { response ->
+            AppHttpClient.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(Exception("Download failed: HTTP ${response.code}"))
                 }
@@ -49,7 +51,6 @@ object DatabaseDownloader {
                 val body = response.body ?: return@withContext Result.failure(Exception("Empty response body"))
                 val contentLength = body.contentLength()
 
-                val gzFile = File(context.cacheDir, "catalog.db.gz")
                 val targetDbFile = context.getDatabasePath(AppDatabase.DB_NAME)
                 val stagedDbFile = File(targetDbFile.parentFile, "${targetDbFile.name}.installing")
 
@@ -60,30 +61,40 @@ object DatabaseDownloader {
                 try {
                     onProgress("Downloading full library & chords (56.6 MB)...")
 
-                    body.byteStream().use { inputStream ->
-                        FileOutputStream(gzFile).use { outputStream ->
-                            val buffer = ByteArray(8192)
-                            var bytesRead: Int
-                            var totalRead = 0L
+                    var lastPercent = -1
+                    val countingStream = object : FilterInputStream(body.byteStream()) {
+                        private var totalRead = 0L
+                        private fun record(count: Int) {
+                            if (count <= 0 || contentLength <= 0) return
+                            totalRead += count
+                            val percent = ((totalRead * 100) / contentLength).toInt().coerceIn(0, 100)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                onProgress("Downloading catalog: $percent%")
+                            }
+                        }
 
-                            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                                outputStream.write(buffer, 0, bytesRead)
-                                totalRead += bytesRead
-                                if (contentLength > 0) {
-                                    val percent = (totalRead * 100 / contentLength).toInt()
-                                    onProgress("Downloading catalog: $percent%")
+                        override fun read(): Int = super.read().also { if (it >= 0) record(1) }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int =
+                            super.read(b, off, len).also { record(it) }
+                    }
+
+                    // Stream-decompress directly to stagedDbFile to halve peak flash writes.
+                    countingStream.use { rawStream ->
+                        GZIPInputStream(rawStream, 16_384).use { gzStream ->
+                            FileOutputStream(stagedDbFile).use { outDbStream ->
+                                val buffer = ByteArray(16_384)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val count = gzStream.read(buffer)
+                                    if (count < 0) break
+                                    outDbStream.write(buffer, 0, count)
                                 }
                             }
                         }
                     }
 
                     onProgress("Preparing catalog update...")
-                    GZIPInputStream(gzFile.inputStream()).use { gzStream ->
-                        FileOutputStream(stagedDbFile).use { outDbStream ->
-                            gzStream.copyTo(outDbStream)
-                        }
-                    }
-
                     ensureBrowseSchema(stagedDbFile)
                     validateCatalog(context, stagedDbFile)
 
@@ -104,7 +115,6 @@ object DatabaseDownloader {
 
                     Result.success(true)
                 } finally {
-                    runCatching { Files.deleteIfExists(gzFile.toPath()) }
                     runCatching { deleteDatabaseFiles(stagedDbFile) }
                 }
             }

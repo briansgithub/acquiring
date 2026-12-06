@@ -36,9 +36,19 @@ import kotlinx.serialization.Serializable
     }
 }
 
-internal fun auralCanonicalChord(label: String): String = label.trim()
-    .replace(Regex("^[b#]+")) { it.value.replace('b', '♭').replace('#', '♯') }
-    .replace('#', '♯').replace(Regex("b(?=\\d)"), "♭")
+private val CANONICAL_LEADING_ACCIDENTAL_REGEX = Regex("^[b#]+")
+private val CANONICAL_FLAT_DIGIT_REGEX = Regex("b(?=\\d)")
+
+internal fun auralCanonicalChord(label: String): String {
+    val trimmed = label.trim()
+    val leadFixed = if (trimmed.isNotEmpty() && (trimmed[0] == 'b' || trimmed[0] == '#')) {
+        trimmed.replace(CANONICAL_LEADING_ACCIDENTAL_REGEX) { it.value.replace('b', '♭').replace('#', '♯') }
+    } else {
+        trimmed
+    }
+    val sharpFixed = if ('#' in leadFixed) leadFixed.replace('#', '♯') else leadFixed
+    return if ('b' in sharpFixed) sharpFixed.replace(CANONICAL_FLAT_DIGIT_REGEX, "♭") else sharpFixed
+}
 
 internal fun AuralChordConstraint.matches(label: String, rootLabel: String = label): Boolean {
     val canonical = auralCanonicalChord(label)

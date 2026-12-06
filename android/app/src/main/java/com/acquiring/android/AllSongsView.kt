@@ -414,7 +414,7 @@ fun AllSongsView(
         val jumpTargets = remember(subgroups) {
             BrowseSubgrouping.condensed(BrowseSubgrouping.jumpTargets(subgroups), 14)
         }
-        key(sortMode, expandedGroupKey) {
+        key(sortMode, expandedGroupKey, appliedFilterText) {
             Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = runtimeState.listState,
@@ -425,7 +425,7 @@ fun AllSongsView(
                     val hasLoadedThisGroup = runtimeState.loadedSortMode == sortMode &&
                         runtimeState.loadedGroupKey == group.key &&
                         runtimeState.loadedFilterText == appliedFilterText
-                    stickyHeader(key = "${sortMode.name}:heading:${group.key}") {
+                    stickyHeader(key = "${sortMode.name}:heading:${group.key}", contentType = "groupHeader") {
                     Surface(
                         onClick = {
                             val nextGroup = AllSongsGrouping.toggledExpandedGroup(
@@ -490,7 +490,7 @@ fun AllSongsView(
                 }
 
                 if (isExpanded && runtimeState.loadError != null) {
-                    item(key = "${sortMode.name}:error:${group.key}") {
+                    item(key = "${sortMode.name}:error:${group.key}", contentType = "error") {
                         Text(
                             text = runtimeState.loadError ?: "Unable to load this group",
                             color = MaterialTheme.colorScheme.error,
@@ -500,7 +500,7 @@ fun AllSongsView(
                 } else if (
                     isExpanded && (runtimeState.isLoadingSongs || !hasLoadedThisGroup)
                 ) {
-                    item(key = "${sortMode.name}:loading:${group.key}") {
+                    item(key = "${sortMode.name}:loading:${group.key}", contentType = "loading") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(20.dp),
                             horizontalArrangement = Arrangement.Center
@@ -509,7 +509,7 @@ fun AllSongsView(
                         }
                     }
                 } else if (isExpanded && runtimeState.visibleSongs.isEmpty()) {
-                    item(key = "${sortMode.name}:empty:${group.key}") {
+                    item(key = "${sortMode.name}:empty:${group.key}", contentType = "empty") {
                         Text(
                             text = if (appliedFilterText.isBlank()) {
                                 "No songs in this group"
@@ -529,7 +529,7 @@ fun AllSongsView(
                     }
                     songsBySubgroup.forEach { (subgroup, songs) ->
                         if (subgroup != null) {
-                            item(key = "${sortMode.name}:${group.key}:sub:${subgroup.id}") {
+                            item(key = "${sortMode.name}:${group.key}:sub:${subgroup.id}", contentType = "subgroupHeader") {
                                 Text(
                                     text = subgroup.label,
                                     style = MaterialTheme.typography.labelLarge,
@@ -543,7 +543,8 @@ fun AllSongsView(
                         }
                         items(
                             items = songs,
-                            key = { song -> "${sortMode.name}:${group.key}:${song.slug}" }
+                            key = { song -> "${sortMode.name}:${group.key}:${song.slug}" },
+                            contentType = { "song" }
                         ) { song ->
                             Card(
                                 onClick = { onSongClick(song) },

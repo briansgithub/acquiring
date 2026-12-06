@@ -32,7 +32,10 @@ internal interface AuralPersistence {
 internal class AuralPreferences(context: Context) : AuralPersistence {
     private val preferences = context.applicationContext.getSharedPreferences("aural_curriculum_v1", Context.MODE_PRIVATE)
     override fun read(): String? = preferences.getString("session", null)
-    override fun write(value: String): Boolean = preferences.edit().putString("session", value).commit()
+    override fun write(value: String): Boolean {
+        preferences.edit().putString("session", value).apply()
+        return true
+    }
 }
 
 internal data class AuralLessonView(
@@ -215,7 +218,14 @@ internal class AuralSession(
     fun exploringPlayback(draft: List<String> = emptyList(), passage:AuralSourcePassage?=null, fromSongs:Boolean=false) {
         val current=saved.current ?: return
         assistance = assistance + "source-playback"; listeningStarted()
-        passage?.let { opened -> saved=saved.copy(sourceExposures=saved.sourceExposures.filter { it.sourceId!=opened.sourceId } + AuralSourceExposure(opened.sourceId,opened.songId,clock())) }
+        passage?.let { opened ->
+            saved = saved.copy(
+                sourceExposures = recordSourceExposure(
+                    saved.sourceExposures,
+                    AuralSourceExposure(opened.sourceId, opened.songId, clock())
+                )
+            )
+        }
         saved=saved.copy(playbackReturn=AuralPlaybackReturn(current.id,draft,heard,answered,guidanceVisible,plays,attempts,assistance,feedback,sourcePassage=passage,fromSongs=fromSongs)); save()
     }
     fun assistedChunk() { assistance = assistance + "chunked-listening"; save() }
@@ -283,8 +293,29 @@ internal class AuralSession(
     /** Record actual exposure as sound starts, including playback interrupted before completion. */
     fun listeningStarted() {
         val passage = saved.current?.provenance?.corpus?.passage ?: return
-        saved = saved.copy(sourceExposures = saved.sourceExposures.filter { it.sourceId != passage.sourceId } + AuralSourceExposure(passage.sourceId, passage.songId, clock()))
+        saved = saved.copy(
+            sourceExposures = recordSourceExposure(
+                saved.sourceExposures,
+                AuralSourceExposure(passage.sourceId, passage.songId, clock())
+            )
+        )
         save()
+    }
+
+    private fun recordSourceExposure(
+        existing: List<AuralSourceExposure>,
+        exposure: AuralSourceExposure
+    ): List<AuralSourceExposure> {
+        val updated = existing.filter { it.sourceId != exposure.sourceId } + exposure
+        return if (updated.size > MAX_SOURCE_EXPOSURES) {
+            updated.takeLast(MAX_SOURCE_EXPOSURES)
+        } else {
+            updated
+        }
+    }
+
+    private companion object {
+        const val MAX_SOURCE_EXPOSURES = 1024
     }
 
     fun hint() {

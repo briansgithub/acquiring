@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -92,6 +93,7 @@ internal class PlaybackMediaService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var session: MediaSession? = null
     private var observer: Job? = null
+    private var pausedIdleJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var inForeground = false
     // Built once: each PendingIntent lookup is a call into system_server.
@@ -138,7 +140,7 @@ internal class PlaybackMediaService : Service() {
                 return START_NOT_STICKY
             }
         }
-        if (intent?.action == ACTION_START) {
+        if (intent?.action == ACTION_START && !inForeground) {
             // startForegroundService() obliges a startForeground() call right away,
             // whatever the transport looks like; the observer below then demotes or
             // stops the service if playback is not actually running.
@@ -166,6 +168,8 @@ internal class PlaybackMediaService : Service() {
     }
 
     override fun onDestroy() {
+        pausedIdleJob?.cancel()
+        pausedIdleJob = null
         observer?.cancel()
         scope.cancel()
         releaseWakeLock()
@@ -184,6 +188,8 @@ internal class PlaybackMediaService : Service() {
         val notification = buildNotification(playing, snapshot.nowPlaying)
         var ok = true
         if (playing) {
+            pausedIdleJob?.cancel()
+            pausedIdleJob = null
             acquireWakeLock()
             ok = promote(notification)
         } else {
@@ -194,6 +200,13 @@ internal class PlaybackMediaService : Service() {
                 inForeground = false
             }
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+            // Stop the service automatically if left paused so it does not stay resident forever.
+            if (pausedIdleJob?.isActive != true) {
+                pausedIdleJob = scope.launch {
+                    delay(PAUSED_IDLE_TIMEOUT_MS)
+                    shutDown()
+                }
+            }
         }
         return ok
     }
@@ -221,6 +234,8 @@ internal class PlaybackMediaService : Service() {
     }
 
     private fun shutDown() {
+        pausedIdleJob?.cancel()
+        pausedIdleJob = null
         observer?.cancel()
         observer = null
         releaseWakeLock()
@@ -318,15 +333,15 @@ internal class PlaybackMediaService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        wakeLock = getSystemService(PowerManager::class.java)
+        val lock = wakeLock ?: getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "acquiring:playback")
-            .apply { acquire(WAKE_LOCK_TIMEOUT_MS) }
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        lock.acquire(WAKE_LOCK_TIMEOUT_MS)
     }
 
     private fun releaseWakeLock() {
         wakeLock?.takeIf { it.isHeld }?.release()
-        wakeLock = null
     }
 
     companion object {
@@ -338,8 +353,11 @@ internal class PlaybackMediaService : Service() {
         const val ACTION_PAUSE = "com.acquiring.android.playback.PAUSE"
         const val ACTION_STOP = "com.acquiring.android.playback.STOP"
 
-        /** Upper bound so a leaked lock cannot outlive any plausible practice session. */
-        private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60 * 60 * 1000
+        /** Renewable upper bound per playback state update so a stalled lock cannot linger for hours. */
+        private const val WAKE_LOCK_TIMEOUT_MS = 60L * 60 * 1000
+
+        /** Shut down a detached paused service after 10 minutes of inactivity. */
+        private const val PAUSED_IDLE_TIMEOUT_MS = 10L * 60 * 1000
 
         /** Call while the app is visible, as Android 12+ forbids foreground starts from the background. */
         fun start(context: Context) {

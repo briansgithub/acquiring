@@ -77,9 +77,10 @@ object AuralCurriculum {
         AuralSkill("audiate", "Internally hear", "Carry the modeled progression through a silent ending."),
         AuralSkill("reproduce", "Reproduce", "Sing a specified root, bass, scale degree, or root sequence."),
     )
-    private val familyIds get() = families.map { it.id }
-    private fun knownFamily(id: String) = id in familyIds || Regex("p_[0-9a-f]{12}_[0-9]+_[0-9a-f]{32}").matches(id)
-    private val skillIds get() = skills.map { it.id }
+    private val patternFamilyIdRegex = Regex("p_[0-9a-f]{12}_[0-9]+_[0-9a-f]{32}")
+    private val familyIds = families.map { it.id }.toSet()
+    private fun knownFamily(id: String) = id in familyIds || patternFamilyIdRegex.matches(id)
+    private val skillIds = skills.map { it.id }.toSet()
     private fun accuracy(cell: AuralCell): Double = if (cell.recentIndependent.isEmpty()) 0.0 else cell.recentIndependent.count { it }.toDouble() / cell.recentIndependent.size
     private fun support(cell: AuralCell) = if (cell.practiceCorrect < 2) 2 else if (cell.practiceCorrect < 4) 1 else 0
     private fun mastery(cell: AuralCell, skillId: String) = cell.independentCorrect >= 6 && cell.recentIndependent.size >= 6 && accuracy(cell) >= .8 && cell.keys.size >= 3 && cell.transferCorrect >= 2 && (skillId != "reproduce" || microphoneKinds.all { (cell.microphoneIndependent[it] ?: 0) > 0 })

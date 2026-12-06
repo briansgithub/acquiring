@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -47,16 +48,22 @@ import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalFocusManager
@@ -97,6 +104,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.*
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -104,14 +113,37 @@ import kotlin.math.roundToInt
 private const val ROOT_INTERVAL_PREVIEW_DURATION_MS = 450
 
 private val PLAYBACK_ROW_LABEL_WIDTH = 44.dp
+private val PLAYBACK_ROW_LABEL_GAP = 6.dp
+private val PLAYBACK_TIMELINE_STAGE = Color(0xFF161920)
+private val PLAYBACK_TIMELINE_DARK_INK = Color(0xFF111318)
 
 // The full-playback card stack. Every row keeps its height whether or not it currently has
 // cards, so the stack never shifts under the reader.
 private val PLAYBACK_CARD_STACK_TOP_INSET = 8.dp
 private val PLAYBACK_CARD_ROW_SPACING = 8.dp
+
+private fun chordLabelColorOnTimeline(tileColor: Color, tileAlpha: Float): Color {
+    // Composite the translucent chord tile over the dark timeline stage before
+    // checking perceptual luminance so bright tints (Phrygian yellow, Lydian green)
+    // switch to dark ink automatically.
+    val r = tileColor.red * tileAlpha + PLAYBACK_TIMELINE_STAGE.red * (1f - tileAlpha)
+    val g = tileColor.green * tileAlpha + PLAYBACK_TIMELINE_STAGE.green * (1f - tileAlpha)
+    val b = tileColor.blue * tileAlpha + PLAYBACK_TIMELINE_STAGE.blue * (1f - tileAlpha)
+    val luminance = 0.299f * r + 0.587f * g + 0.114f * b
+    return if (luminance > 0.58f) PLAYBACK_TIMELINE_DARK_INK else Color.White
+}
+
+private fun sectionBeatsPerBar(section: ExtractedSection): Int {
+    val meters = section.metadata?.get("meters") as? JsonArray ?: return 4
+    val first = meters.firstOrNull() as? JsonObject ?: return 4
+    val numBeats = (first["numBeats"] as? JsonPrimitive)?.intOrNull ?: 4
+    return numBeats.coerceIn(2, 12)
+}
 private val PLAYBACK_MELODY_ROW_HEIGHT = PLAYBACK_MELODY_INTERVAL_CARD_HEIGHT
 private val PLAYBACK_CHORD_ROW_HEIGHT = 60.dp
 private val PLAYBACK_CHORD_TONE_ROW_HEIGHT = 54.dp
+private val PLAYBACK_MIX_RING_LABELS = listOf("Chord", "Melody")
+private val PLAYBACK_SCALE_CAMEL_CASE_REGEX = Regex("([a-z])([A-Z])")
 /** Row caption in the playback's left gutter. Pass a blank label to hold the space only. */
 @Composable
 private fun PlaybackRowLabel(text: String, modifier: Modifier = Modifier) {
@@ -301,15 +333,23 @@ internal fun PlaybackTab(
     // from the composition that created the gesture coroutine.
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestBpm by rememberUpdatedState(bpm)
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    val playbackLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var isLifecycleStarted by remember(playbackLifecycleOwner) {
+        mutableStateOf(
+            playbackLifecycleOwner.lifecycle.currentState.isAtLeast(
+                androidx.lifecycle.Lifecycle.State.STARTED
+            )
+        )
+    }
+    LaunchedEffect(isPlaying, isSimpleMode, isLifecycleStarted) {
+        if (!isPlaying || isSimpleMode || !isLifecycleStarted) return@LaunchedEffect
         while (isActive) {
             withFrameNanos { frameClock.value = it }
         }
     }
-    // The top refresh rate only while the timeline is actually moving.
+    // Timeline motion tracking (keeps window refresh rate at OS default 60 Hz for battery).
     val frameRateContext = androidx.compose.ui.platform.LocalContext.current
-    val timelineAnimating = !isSimpleMode && (isPlaying || isScrubbing)
+    val timelineAnimating = !isSimpleMode && isLifecycleStarted && (isPlaying || isScrubbing)
     LaunchedEffect(frameRateContext, timelineAnimating) {
         PlaybackFrameRate.setTimelineAnimating(frameRateContext, timelineAnimating)
     }
@@ -367,7 +407,6 @@ internal fun PlaybackTab(
     }
 
     val playbackOwner = remember { Any() }
-    val playbackLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val latestPauseVisiblePlayback by rememberUpdatedState {
         cancelInertia()
         intervalPreviewJob?.cancel()
@@ -408,12 +447,15 @@ internal fun PlaybackTab(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 // addObserver() replays ON_START for a screen that is already visible.
-                androidx.lifecycle.Lifecycle.Event.ON_START ->
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    isLifecycleStarted = true
                     PlaybackController.setPlayheadVisible(true)
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
                     PlaybackController.attachPlayback(playbackOwner)
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> latestHostInactive()
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    isLifecycleStarted = false
                     PlaybackController.setPlayheadVisible(false)
                     latestHostInactive()
                 }
@@ -659,10 +701,9 @@ internal fun PlaybackTab(
     val currentChord = remember(activeEventIndex, currentBeat) {
         activeEventIndex.chordAtBeat(currentBeat)
     }
-    val chordRootIntervalState = remember(section, currentChord, isSimpleMode) {
+    val chordRootIntervalState = remember(activeEventIndex, currentChord, isSimpleMode) {
         if (!isSimpleMode || currentChord == null) null
-        else resolveChordRootIntervalState(
-            section,
+        else activeEventIndex.resolveChordRootIntervalState(
             normalizePlaybackBeat((currentChord["beat"] as? JsonPrimitive)?.doubleOrNull ?: 1.0)
         )
     }
@@ -693,21 +734,42 @@ internal fun PlaybackTab(
             }
         } ?: 0
     }
+    val soundingChord = remember(currentChord) {
+        currentChord?.takeUnless { chord ->
+            (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
+                (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
+        }
+    }
+    val chordInterpretationCache = remember(section) {
+        HashMap<Pair<JsonObject, KeyInfo>, ChordInterpretation>()
+    }
+    val chordSpelledRootCache = remember(section) {
+        HashMap<Pair<JsonObject, KeyInfo>, SpelledPitch?>()
+    }
+    val currentChordInterpretation = remember(soundingChord, activeKey, chordInterpretationCache) {
+        soundingChord?.let { chord ->
+            chordInterpretationCache.getOrPut(chord to activeKey) {
+                ChordInterpreter.interpret(chord, activeKey)
+            }
+        }
+    }
+    val currentChordSpelledRoot = remember(soundingChord, activeKey, chordSpelledRootCache) {
+        soundingChord?.let { chord ->
+            chordSpelledRootCache.getOrPut(chord to activeKey) {
+                ChordInterpreter.resolveChordRoot(chord, activeKey)?.pitch
+            }
+        }
+    }
     val currentChordToneTargets = remember(
-        currentChord,
-        activeKey,
+        currentChordInterpretation,
+        currentChordSpelledRoot,
         useRelativeIonianContext,
         ionianContextKey
     ) {
-        val chord = currentChord ?: return@remember emptyList()
-        val isRest = (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
-            (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
-        if (isRest) return@remember emptyList()
-
-        val interpretation = ChordInterpreter.interpret(chord, activeKey)
+        val interpretation = currentChordInterpretation ?: return@remember emptyList()
         val notes = interpretation.midi
         if (interpretation.rootMidi == null) return@remember emptyList()
-        val spelledRoot = ChordInterpreter.resolveChordRoot(chord, activeKey)?.pitch
+        val spelledRoot = currentChordSpelledRoot
         notes.mapIndexed { index, note ->
             val previewNote = if (useRelativeIonianContext) {
                 (spelledRoot?.let { ionianContextPreviewAudioNote(note, it, ionianContextKey) }
@@ -724,10 +786,6 @@ internal fun PlaybackTab(
     val currentMelodyNote = remember(activeEventIndex, currentBeat) {
         activeEventIndex.melodyNoteAtBeat(currentBeat)
     }
-    val melodyIntervalState = remember(section, melody, currentMelodyNote, isSimpleMode) {
-        if (isSimpleMode || currentMelodyNote == null) null
-        else resolveMelodyIntervalState(melody, currentMelodyNote.beat, section::getKeyAtBeat)
-    }
     val currentMelodyPitch = remember(section, currentMelodyNote) {
         currentMelodyNote
             ?.takeIf { note -> !note.isRest && note.duration > 0.0 }
@@ -739,21 +797,7 @@ internal fun PlaybackTab(
                 )
             }
     }
-    val melodyPreviousTargetLabel = remember(
-        melodyIntervalState,
-        useRelativeIonianContext,
-        ionianContextKey
-    ) {
-        melodyIntervalState?.let { state ->
-            if (useRelativeIonianContext) {
-                ionianContextDegreeLabel(state.previous, ionianContextKey)
-            } else {
-                state.previousDegreeLabel
-            }
-        }.orEmpty()
-    }
     val melodyCurrentTargetLabel = remember(
-        melodyIntervalState,
         currentMelodyPitch,
         currentMelodyNote,
         section,
@@ -764,54 +808,19 @@ internal fun PlaybackTab(
             if (useRelativeIonianContext) {
                 ionianContextDegreeLabel(pitch, ionianContextKey)
             } else {
-                melodyIntervalState?.currentDegreeLabel
-                    ?: currentMelodyNote?.let { note ->
-                        MusicTheory.getDegreeLabelFromSpelling(
-                            pitch,
-                            section.getKeyAtBeat(normalizePlaybackBeat(note.beat))
-                        )
-                    }.orEmpty()
+                currentMelodyNote?.let { note ->
+                    MusicTheory.getDegreeLabelFromSpelling(
+                        pitch,
+                        section.getKeyAtBeat(normalizePlaybackBeat(note.beat))
+                    )
+                }.orEmpty()
             }
         }.orEmpty()
     }
-    val melodyPitchCards = remember(
-        melodyIntervalState,
-        melodyPreviousTargetLabel,
-        melodyCurrentTargetLabel
-    ) {
-        melodyIntervalState?.let { state ->
-            buildMelodyPitchCards(
-                state = state,
-                previousLabel = melodyPreviousTargetLabel,
-                currentLabel = melodyCurrentTargetLabel
-            )
-        }.orEmpty()
-    }
-    val melodyCardDisplayMode = remember(currentMelodyPitch, melodyIntervalState) {
-        melodyPitchCardDisplayMode(currentMelodyPitch, melodyIntervalState)
-    }
-    val melodyFunctionDescription = remember(
-        section,
-        melody,
-        currentMelodyNote,
-        currentChord
-    ) {
-        describeMelodyFunction(
-            buildMelodyFunctionInput(
-                section = section,
-                melody = melody,
-                activeNote = currentMelodyNote,
-                activeChord = currentChord
-            )
-        )
-    }
-    val melodyFunctionText = melodyFunctionCardText(melodyFunctionDescription)
-    val melodyFunctionToneColor = if (melodyFunctionDescription.tone == MelodyFunctionTone.NEUTRAL) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        melodyFunctionColor(melodyFunctionDescription.tone)
-    }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val beatsPerBar = remember(section) { sectionBeatsPerBar(section) }
+    val timelineStageShape = remember { RoundedCornerShape(12.dp) }
 
     fun intervalPreviewNote(pitch: SpelledPitch): Int {
         return if (useRelativeIonianContext) {
@@ -908,8 +917,12 @@ internal fun PlaybackTab(
     var fixedMelodyPitchScores by remember(sessionKey) {
         mutableStateOf<Map<Int, MelodyRunScoreOutcome>>(emptyMap())
     }
-    val persistentPitchResult by exclusivePersistentPitchSource.pitchFlow.collectAsState()
     val ownsPersistentMicrophone by exclusivePersistentPitchSource.ownsMicrophone.collectAsState()
+    val isPersistentPitchListening =
+        persistentPitchController.phase == PersistentPitchPhase.LISTENING && ownsPersistentMicrophone
+    val persistentPitchResult by remember(exclusivePersistentPitchSource, isPersistentPitchListening) {
+        if (isPersistentPitchListening) exclusivePersistentPitchSource.pitchFlow else NO_SIGNAL_PITCH_FLOW
+    }.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val persistentPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -1102,14 +1115,12 @@ internal fun PlaybackTab(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Minimal side insets: the row labels on the left and the volume
-                    // fader on the right should sit as close to the edges as they can.
-                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
                 val displayScale = if (useRelativeIonianContext) {
                     "Major"
                 } else {
-                    activeKey.scale.replace(Regex("([a-z])([A-Z])"), "$1 $2").replaceFirstChar { it.titlecase() }
+                    activeKey.scale.replace(PLAYBACK_SCALE_CAMEL_CASE_REGEX, "$1 $2").replaceFirstChar { it.titlecase() }
                 }
                 val activeModeColor = ringModeColor(activeKey.scale)
                 val laneTint = playbackLaneTint(
@@ -1252,7 +1263,7 @@ internal fun PlaybackTab(
                         }
                     )
                 }
-                val animatedMelodyTimelineCents by animateFloatAsState(
+                val animatedMelodyTimelineCentsState = animateFloatAsState(
                     targetValue = melodyTimelinePitchEstimate?.centsError?.toFloat() ?: 0f,
                     animationSpec = tween(durationMillis = 32),
                     label = "melody timeline pitch"
@@ -1260,11 +1271,6 @@ internal fun PlaybackTab(
                 val sampledMelodyTimelineCents = rememberSampledPitchErrorCents(
                     melodyTimelinePitchEstimate?.centsError
                 ).takeIf { melodyTimelinePitchEstimate != null }
-                val melodyTimelinePitchVisual = currentMelodyNote?.let { activeNote ->
-                    timelineMelodyVisuals.firstOrNull { visual ->
-                        visual.beat == activeNote.beat && visual.duration == activeNote.duration
-                    }
-                }
                 val pitchAwareTimelineContentDescription = sampledMelodyTimelineCents?.let { centsError ->
                     val direction = when {
                         centsError > 0.0 -> "high"
@@ -1286,11 +1292,21 @@ internal fun PlaybackTab(
                         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     }
                 }
+                val reusableScoreFontMetrics = remember { Paint.FontMetrics() }
+                val reusablePitchLabelFontMetrics = remember { Paint.FontMetrics() }
 
                 // Timeline
                 if (!isSimpleMode) {
-                    Box(modifier = Modifier.fillMaxWidth().height(chordLaneHeight + melodyLaneHeight)) {
-                        Canvas(
+                    val timelineBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(chordLaneHeight + melodyLaneHeight)
+                            .clip(timelineStageShape)
+                            .background(PLAYBACK_TIMELINE_STAGE)
+                            .border(1.dp, timelineBorderColor, timelineStageShape)
+                    ) {
+                        Spacer(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .semantics { contentDescription = pitchAwareTimelineContentDescription }
@@ -1369,153 +1385,295 @@ internal fun PlaybackTab(
                                         onDragCancel = { finishScrubbing() }
                                     )
                                 }
-                        ) {
-                            val totalHeight = size.height; val mLaneHeightPx = melodyLaneHeight.toPx(); val cLaneHeightPx = chordLaneHeight.toPx(); val noteHeight = (mLaneHeightPx / 28f).coerceIn(5f, 10f); val melodyBaseY = mLaneHeightPx / 2; val centerX = size.width / 2f
-                            val frameTimeNanos = frameClock.value
-                            val playBeat = if (isPlaying && !isScrubbing) {
-                                playhead.project(frameTimeNanos).coerceIn(1.0, endBeat)
-                            } else {
-                                currentBeat
-                            }
-                            val translationX = centerX - (playBeat - 1).toFloat() * pixelsPerBeatPx
-                            val visibleFromBeat = 1.0 + (-translationX / pixelsPerBeatPx).toDouble()
-                            val visibleToBeat = 1.0 + ((size.width - translationX) / pixelsPerBeatPx).toDouble()
-                            drawContext.canvas.save(); drawContext.canvas.translate(translationX, 0f)
-                            for (noteIndex in melodyIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
-                                val note = melodyIndex.items[noteIndex]
-                                val x = (note.beat - 1).toFloat() * pixelsPerBeatPx
-                                val w = note.duration.toFloat() * pixelsPerBeatPx
-                                val screenX = x + translationX
-                                if (screenX + w < 0f || screenX > size.width) continue
-                                val y = melodyBaseY - (note.staffDegree * noteHeight)
-                                val isActive = playBeat >= note.beat &&
-                                    playBeat < note.beat + note.duration
-                                drawRect(
-                                    color = if (isActive) laneTint else laneTint.copy(alpha = 0.6f),
-                                    topLeft = Offset(x, y),
-                                    size = Size(w, noteHeight)
-                                )
-                            }
-                            fixedMelodyPitchScores.forEach { (runId, outcome) ->
-                                val run = timelineMelodyPitchRunsById[runId]
-                                    ?: return@forEach
-                                val scoreCenterX = (run.centerBeat - 1.0).toFloat() * pixelsPerBeatPx
-                                val scoreScreenX = scoreCenterX + translationX
-                                // A run we listened through but could not score shows a muted
-                                // dot, so the timeline separates "no verdict" from "never heard".
-                                val scoreLabel = when (outcome) {
-                                    is MelodyRunScoreOutcome.Scored ->
-                                        formatMelodyTimelinePitchScore(outcome.score)
+                                .drawWithCache {
+                                    // Pre-allocate all geometry, strokes, brushes, and playhead path once per
+                                    // size change so the 120 Hz draw pass allocates zero objects per frame (SR-11).
+                                    val totalHeight = size.height
+                                    val mLaneHeightPx = melodyLaneHeight.toPx()
+                                    val cLaneHeightPx = chordLaneHeight.toPx()
+                                    val noteHeight = (mLaneHeightPx / 28f).coerceIn(5f, 10f)
+                                    val melodyBaseY = mLaneHeightPx / 2f
+                                    val centerX = size.width / 2f
+                                    val barLineWidth = 1.dp.toPx()
+                                    val beatLineWidth = 0.75.dp.toPx()
+                                    val noteCorner = CornerRadius(noteHeight / 2f, noteHeight / 2f)
+                                    val noteGap = 1.dp.toPx()
+                                    val activeNoteStroke = Stroke(width = 1.dp.toPx())
+                                    val chordCorner = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                                    val chordHorizontalInset = 1.5.dp.toPx()
+                                    val chordVerticalInset = 2.dp.toPx()
+                                    val quizChordStroke = Stroke(width = 2.5.dp.toPx())
+                                    val activeChordStroke = Stroke(width = 1.5.dp.toPx())
+                                    val inactiveChordStroke = Stroke(width = 1.dp.toPx())
+                                    val minTileWidth = 2.dp.toPx()
+                                    val minTileHeight = 4.dp.toPx()
+                                    val tileTextPadH = 12.dp.toPx()
+                                    val tileTextPadV = 6.dp.toPx()
+                                    val minTextDim = 12.dp.toPx()
+                                    val minFontSizePx = 8.sp.toPx()
+                                    val numeralStackGap = 4.dp.toPx()
+                                    val edgeFadeWidth = 18.dp.toPx().coerceAtMost(size.width * 0.15f)
+                                    val leftEdgeFade = Brush.horizontalGradient(
+                                        colors = listOf(PLAYBACK_TIMELINE_STAGE, Color.Transparent),
+                                        startX = 0f,
+                                        endX = edgeFadeWidth
+                                    )
+                                    val rightEdgeFade = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, PLAYBACK_TIMELINE_STAGE),
+                                        startX = size.width - edgeFadeWidth,
+                                        endX = size.width
+                                    )
+                                    val dividerWidth = 1.dp.toPx()
+                                    val playheadHaloWidth = 5.dp.toPx()
+                                    val playheadWidth = 2.dp.toPx()
+                                    val capHalfWidth = 5.dp.toPx()
+                                    val capHeight = 6.dp.toPx()
+                                    val playheadCap = Path().apply {
+                                        moveTo(centerX - capHalfWidth, 0f)
+                                        lineTo(centerX + capHalfWidth, 0f)
+                                        lineTo(centerX, capHeight)
+                                        close()
+                                    }
+                                    val barLineColor = Color.White.copy(alpha = 0.17f)
+                                    val beatLineColor = Color.White.copy(alpha = 0.06f)
+                                    val chordLaneShade = Color.White.copy(alpha = 0.04f)
+                                    val activeNoteBorder = Color.White.copy(alpha = 0.85f)
+                                    val activeChordBorder = Color.White.copy(alpha = 0.92f)
+                                    val inactiveChordBorder = Color.White.copy(alpha = 0.28f)
+                                    val quizChordBorder = Color(0xFFFFD54F)
+                                    val inactiveLabelArgb = Color.White.copy(alpha = 0.92f).toArgb()
+                                    val dividerColor = Color.White.copy(alpha = 0.16f)
+                                    val playheadHaloColor = Color.Black.copy(alpha = 0.45f)
 
-                                    is MelodyRunScoreOutcome.Unscored -> "·"
-                                }
-                                val scoreColor = when (outcome) {
-                                    is MelodyRunScoreOutcome.Scored ->
-                                        pitchFeedbackColor(outcome.score.centsErrorMagnitude)
+                                    onDrawBehind {
+                                        val frameTimeNanos = frameClock.value
+                                        val playBeat = if (isPlaying && !isScrubbing) {
+                                            playhead.project(frameTimeNanos).coerceIn(1.0, endBeat)
+                                        } else {
+                                            currentBeat
+                                        }
+                                        val translationX = centerX - (playBeat - 1).toFloat() * pixelsPerBeatPx
+                                        val visibleFromBeat = 1.0 + (-translationX / pixelsPerBeatPx).toDouble()
+                                        val visibleToBeat = 1.0 + ((size.width - translationX) / pixelsPerBeatPx).toDouble()
+                                        val activeLabelArgb = chordLabelColorOnTimeline(laneTint, 0.88f).toArgb()
+                                        val inactiveNoteColor = laneTint.copy(alpha = 0.56f)
+                                        val activeChordFill = laneTint.copy(alpha = 0.88f)
+                                        val inactiveChordFill = Color.White.copy(alpha = 0.14f)
 
-                                    is MelodyRunScoreOutcome.Unscored ->
-                                        Color.White.copy(alpha = 0.45f)
-                                }
-                                melodyScorePaint.apply {
-                                    color = scoreColor.toArgb()
-                                    textSize = 11.sp.toPx()
-                                }
-                                val fontMetrics = melodyScorePaint.fontMetrics
+                                        drawRect(
+                                            color = chordLaneShade,
+                                            topLeft = Offset(0f, mLaneHeightPx),
+                                            size = Size(size.width, cLaneHeightPx)
+                                        )
+                                        drawContext.canvas.save(); drawContext.canvas.translate(translationX, 0f)
+                                        val firstVisibleBeat = floor(visibleFromBeat).toInt().coerceAtLeast(1)
+                                        val lastVisibleBeat = ceil(visibleToBeat).toInt().coerceAtMost(ceil(endBeat).toInt())
+                                        for (gridBeat in firstVisibleBeat..lastVisibleBeat) {
+                                            val gridX = (gridBeat - 1) * pixelsPerBeatPx
+                                            val isBarLine = (gridBeat - 1) % beatsPerBar == 0
+                                            drawLine(
+                                                color = if (isBarLine) barLineColor else beatLineColor,
+                                                start = Offset(gridX, 0f),
+                                                end = Offset(gridX, totalHeight),
+                                                strokeWidth = if (isBarLine) barLineWidth else beatLineWidth
+                                            )
+                                        }
+                                        for (noteIndex in melodyIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
+                                            val note = melodyIndex.items[noteIndex]
+                                            val x = (note.beat - 1).toFloat() * pixelsPerBeatPx
+                                            val w = note.duration.toFloat() * pixelsPerBeatPx
+                                            val screenX = x + translationX
+                                            if (screenX + w < 0f || screenX > size.width) continue
+                                            val y = melodyBaseY - (note.staffDegree * noteHeight)
+                                            val isActive = playBeat >= note.beat &&
+                                                playBeat < note.beat + note.duration
+                                            val drawWidth = (w - noteGap).coerceAtLeast(noteHeight * 0.6f)
+                                            drawRoundRect(
+                                                color = if (isActive) laneTint else inactiveNoteColor,
+                                                topLeft = Offset(x, y),
+                                                size = Size(drawWidth, noteHeight),
+                                                cornerRadius = noteCorner
+                                            )
+                                            if (isActive) {
+                                                drawRoundRect(
+                                                    color = activeNoteBorder,
+                                                    topLeft = Offset(x, y),
+                                                    size = Size(drawWidth, noteHeight),
+                                                    cornerRadius = noteCorner,
+                                                    style = activeNoteStroke
+                                                )
+                                            }
+                                        }
+                            if (fixedMelodyPitchScores.isNotEmpty()) {
+                                val scoreMaxHalfWidth = 48.dp.toPx()
                                 val horizontalPadding = 5.dp.toPx()
                                 val verticalPadding = 2.dp.toPx()
-                                val scoreWidth = melodyScorePaint.measureText(scoreLabel) +
-                                    horizontalPadding * 2f
-                                if (
-                                    scoreScreenX + scoreWidth / 2f < 0f ||
-                                    scoreScreenX - scoreWidth / 2f > size.width
-                                ) {
-                                    return@forEach
-                                }
-
-                                val scoreHeight = fontMetrics.descent - fontMetrics.ascent +
+                                val badgeGapPx = 4.dp.toPx()
+                                melodyScorePaint.textSize = 11.sp.toPx()
+                                melodyScorePaint.getFontMetrics(reusableScoreFontMetrics)
+                                val scoreHeight = reusableScoreFontMetrics.descent - reusableScoreFontMetrics.ascent +
                                     verticalPadding * 2f
-                                val noteTopY = melodyBaseY - (run.staffDegree * noteHeight)
-                                val desiredBaseline = noteTopY - 4.dp.toPx() - fontMetrics.descent
-                                val scoreBaseline = desiredBaseline.coerceAtLeast(
-                                    -fontMetrics.ascent + verticalPadding
-                                )
-                                val scoreTop = scoreBaseline + fontMetrics.ascent - verticalPadding
-
-                                drawRoundRect(
-                                    color = Color.Black.copy(alpha = 0.76f),
-                                    topLeft = Offset(scoreCenterX - scoreWidth / 2f, scoreTop),
-                                    size = Size(scoreWidth, scoreHeight),
-                                    cornerRadius = CornerRadius(scoreHeight / 2f, scoreHeight / 2f)
-                                )
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    scoreLabel,
-                                    scoreCenterX,
-                                    scoreBaseline,
-                                    melodyScorePaint
-                                )
-                            }
-                            for (chordIndexInView in chordIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
-                                val chord = chordIndex.items[chordIndexInView]
-                                val x = (chord.beat - 1).toFloat() * pixelsPerBeatPx
-                                val w = chord.duration.toFloat() * pixelsPerBeatPx
-                                val screenX = x + translationX
-                                if (screenX + w < 0f || screenX > size.width) continue
-                                val isActive = playBeat >= chord.beat &&
-                                    playBeat < chord.beat + chord.duration
-                                val inQuizPassage = initialPassage?.let { chord.beat < it.second && chord.beat+chord.duration > it.first } == true
-                                drawRect(
-                                    color = if (isActive) {
-                                        laneTint.copy(alpha = 0.82f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.16f)
-                                    },
-                                    topLeft = Offset(x, mLaneHeightPx),
-                                    size = Size(w, cLaneHeightPx)
-                                )
-                                drawRect(
-                                    color = if(inQuizPassage) Color(0xFFFFD54F) else if (isActive) Color.White else Color.White.copy(alpha = 0.42f),
-                                    topLeft = Offset(x, mLaneHeightPx),
-                                    size = Size(w, cLaneHeightPx),
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                        width = (if (inQuizPassage) 3.dp else if (isActive) 2.dp else 1.dp).toPx()
-                                    )
-                                )
-                                chord.display?.let { display ->
-                                    val innerWidth = w - 14.dp.toPx()
-                                    val innerHeight = cLaneHeightPx - 8.dp.toPx()
-                                    if (innerWidth > 12.dp.toPx() && innerHeight > 12.dp.toPx()) {
-                                        val minFontSize = 8.sp.toPx()
-                                        val maxFontSize = kotlin.math.min(innerHeight * 0.9f, innerWidth * 0.58f)
-                                        val measured = if (chordNumeralLayouts.containsKey(chord)) {
-                                            chordNumeralLayouts[chord]
-                                        } else {
-                                            romanNumeralPainter.fitDisplay(display, minFontSize, maxFontSize, innerWidth, innerHeight, 4.dp.toPx())
-                                                .also { chordNumeralLayouts[chord] = it }
-                                        }
-                                        if (measured != null) romanNumeralPainter.draw(canvas = drawContext.canvas.nativeCanvas, layout = measured, centerX = x + w / 2f, centerY = mLaneHeightPx + cLaneHeightPx / 2f + measured.baseFontSizePx * 0.035f, color = Color.White.toArgb())
+                                val scoreCorner = CornerRadius(scoreHeight / 2f, scoreHeight / 2f)
+                                fixedMelodyPitchScores.forEach { (runId, outcome) ->
+                                    val run = timelineMelodyPitchRunsById[runId]
+                                        ?: return@forEach
+                                    val scoreCenterX = (run.centerBeat - 1.0).toFloat() * pixelsPerBeatPx
+                                    val scoreScreenX = scoreCenterX + translationX
+                                    if (
+                                        scoreScreenX + scoreMaxHalfWidth < 0f ||
+                                        scoreScreenX - scoreMaxHalfWidth > size.width
+                                    ) {
+                                        return@forEach
                                     }
+                                    // A run we listened through but could not score shows a muted
+                                    // dot, so the timeline separates "no verdict" from "never heard".
+                                    val scoreLabel = when (outcome) {
+                                        is MelodyRunScoreOutcome.Scored ->
+                                            formatMelodyTimelinePitchScore(outcome.score)
+
+                                        is MelodyRunScoreOutcome.Unscored -> "·"
+                                    }
+                                    val scoreColor = when (outcome) {
+                                        is MelodyRunScoreOutcome.Scored ->
+                                            pitchFeedbackColor(outcome.score.centsErrorMagnitude)
+
+                                        is MelodyRunScoreOutcome.Unscored ->
+                                            Color.White.copy(alpha = 0.45f)
+                                    }
+                                    melodyScorePaint.color = scoreColor.toArgb()
+                                    val scoreWidth = melodyScorePaint.measureText(scoreLabel) +
+                                        horizontalPadding * 2f
+                                    if (
+                                        scoreScreenX + scoreWidth / 2f < 0f ||
+                                        scoreScreenX - scoreWidth / 2f > size.width
+                                    ) {
+                                        return@forEach
+                                    }
+
+                                    val noteTopY = melodyBaseY - (run.staffDegree * noteHeight)
+                                    val desiredBaseline = noteTopY - badgeGapPx - reusableScoreFontMetrics.descent
+                                    val scoreBaseline = desiredBaseline.coerceAtLeast(
+                                        -reusableScoreFontMetrics.ascent + verticalPadding
+                                    )
+                                    val scoreTop = scoreBaseline + reusableScoreFontMetrics.ascent - verticalPadding
+
+                                    drawRoundRect(
+                                        color = Color.Black.copy(alpha = 0.76f),
+                                        topLeft = Offset(scoreCenterX - scoreWidth / 2f, scoreTop),
+                                        size = Size(scoreWidth, scoreHeight),
+                                        cornerRadius = scoreCorner
+                                    )
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        scoreLabel,
+                                        scoreCenterX,
+                                        scoreBaseline,
+                                        melodyScorePaint
+                                    )
                                 }
                             }
-                            drawContext.canvas.restore()
-                            drawLine(
-                                color = Color.White,
-                                start = Offset(centerX, 0f),
-                                end = Offset(centerX, totalHeight),
-                                strokeWidth = 2.dp.toPx()
-                            )
+                                        for (chordIndexInView in chordIndex.indicesOverlapping(visibleFromBeat, visibleToBeat)) {
+                                            val chord = chordIndex.items[chordIndexInView]
+                                            val x = (chord.beat - 1).toFloat() * pixelsPerBeatPx
+                                            val w = chord.duration.toFloat() * pixelsPerBeatPx
+                                            val screenX = x + translationX
+                                            if (screenX + w < 0f || screenX > size.width) continue
+                                            val isActive = playBeat >= chord.beat &&
+                                                playBeat < chord.beat + chord.duration
+                                            val inQuizPassage = initialPassage?.let { chord.beat < it.second && chord.beat + chord.duration > it.first } == true
+                                            val tileX = x + chordHorizontalInset
+                                            val tileW = (w - chordHorizontalInset * 2f).coerceAtLeast(minTileWidth)
+                                            val tileY = mLaneHeightPx + chordVerticalInset
+                                            val tileH = (cLaneHeightPx - chordVerticalInset * 2f).coerceAtLeast(minTileHeight)
+                                            drawRoundRect(
+                                                color = if (isActive) activeChordFill else inactiveChordFill,
+                                                topLeft = Offset(tileX, tileY),
+                                                size = Size(tileW, tileH),
+                                                cornerRadius = chordCorner
+                                            )
+                                            drawRoundRect(
+                                                color = when {
+                                                    inQuizPassage -> quizChordBorder
+                                                    isActive -> activeChordBorder
+                                                    else -> inactiveChordBorder
+                                                },
+                                                topLeft = Offset(tileX, tileY),
+                                                size = Size(tileW, tileH),
+                                                cornerRadius = chordCorner,
+                                                style = when {
+                                                    inQuizPassage -> quizChordStroke
+                                                    isActive -> activeChordStroke
+                                                    else -> inactiveChordStroke
+                                                }
+                                            )
+                                            chord.display?.let { display ->
+                                                val innerWidth = tileW - tileTextPadH
+                                                val innerHeight = tileH - tileTextPadV
+                                                if (innerWidth > minTextDim && innerHeight > minTextDim) {
+                                                    val maxFontSize = kotlin.math.min(innerHeight * 0.9f, innerWidth * 0.58f)
+                                                    val measured = if (chordNumeralLayouts.containsKey(chord)) {
+                                                        chordNumeralLayouts[chord]
+                                                    } else {
+                                                        romanNumeralPainter.fitDisplay(display, minFontSizePx, maxFontSize, innerWidth, innerHeight, numeralStackGap)
+                                                            .also { chordNumeralLayouts[chord] = it }
+                                                    }
+                                                    if (measured != null) {
+                                                        romanNumeralPainter.draw(
+                                                            canvas = drawContext.canvas.nativeCanvas,
+                                                            layout = measured,
+                                                            centerX = tileX + tileW / 2f,
+                                                            centerY = tileY + tileH / 2f + measured.baseFontSizePx * 0.035f,
+                                                            color = if (isActive) activeLabelArgb else inactiveLabelArgb
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        drawContext.canvas.restore()
+                                        drawRect(
+                                            brush = leftEdgeFade,
+                                            topLeft = Offset.Zero,
+                                            size = Size(edgeFadeWidth, totalHeight)
+                                        )
+                                        drawRect(
+                                            brush = rightEdgeFade,
+                                            topLeft = Offset(size.width - edgeFadeWidth, 0f),
+                                            size = Size(edgeFadeWidth, totalHeight)
+                                        )
+                                        drawLine(
+                                            color = dividerColor,
+                                            start = Offset(0f, mLaneHeightPx),
+                                            end = Offset(size.width, mLaneHeightPx),
+                                            strokeWidth = dividerWidth
+                                        )
+                                        drawLine(
+                                            color = playheadHaloColor,
+                                            start = Offset(centerX, 0f),
+                                            end = Offset(centerX, totalHeight),
+                                            strokeWidth = playheadHaloWidth
+                                        )
+                                        drawLine(
+                                            color = Color.White,
+                                            start = Offset(centerX, 0f),
+                                            end = Offset(centerX, totalHeight),
+                                            strokeWidth = playheadWidth
+                                        )
+                                        drawPath(playheadCap, Color.White)
 
-                            val pitchEstimate = melodyTimelinePitchEstimate
-                            val activeMelodyVisual = melodyIndex.indicesOverlapping(playBeat, playBeat)
-                                .lastOrNull { i ->
-                                    val visual = melodyIndex.items[i]
-                                    playBeat >= visual.beat && playBeat < visual.beat + visual.duration
-                                }
-                                ?.let { melodyIndex.items[it] }
                             val isMelodyMonitoring =
                                 persistentPitchController.selection == PersistentPitchSelection.Melody &&
                                     persistentPitchController.phase == PersistentPitchPhase.LISTENING &&
                                     ownsPersistentMicrophone
                             if (isMelodyMonitoring) {
+                                val pitchEstimate = melodyTimelinePitchEstimate
+                                var activeMelodyVisual: MelodyTimelinePitchVisual? = null
+                                val overlappingMelody = melodyIndex.indicesOverlapping(playBeat, playBeat)
+                                for (idx in overlappingMelody.last downTo overlappingMelody.first) {
+                                    val visual = melodyIndex.items[idx]
+                                    if (playBeat >= visual.beat && playBeat < visual.beat + visual.duration) {
+                                        activeMelodyVisual = visual
+                                        break
+                                    }
+                                }
                                 val displayCents = melodyTimelineDisplayCents(pitchEstimate)
                                 val feedbackColor = if (pitchEstimate != null) {
                                     pitchFeedbackColor(displayCents)
@@ -1533,7 +1691,7 @@ internal fun PlaybackTab(
                                 }
                                 val measuredPitchStaffOffset = if (pitchEstimate != null) {
                                     pitchErrorToTimelineStaffSteps(
-                                        animatedMelodyTimelineCents.toDouble()
+                                        animatedMelodyTimelineCentsState.value.toDouble()
                                     ).toFloat() * noteHeight
                                 } else {
                                     0f
@@ -1567,12 +1725,12 @@ internal fun PlaybackTab(
                                     color = percentageColor.toArgb()
                                     textSize = 11.sp.toPx()
                                 }
-                                val fontMetrics = melodyPitchLabelPaint.fontMetrics
+                                melodyPitchLabelPaint.getFontMetrics(reusablePitchLabelFontMetrics)
                                 val horizontalPadding = 5.dp.toPx()
                                 val verticalPadding = 2.dp.toPx()
                                 val labelWidth = melodyPitchLabelPaint.measureText(percentageLabel) +
                                     horizontalPadding * 2f
-                                val labelHeight = fontMetrics.descent - fontMetrics.ascent +
+                                val labelHeight = reusablePitchLabelFontMetrics.descent - reusablePitchLabelFontMetrics.ascent +
                                     verticalPadding * 2f
                                 val labelRight = centerX - 8.dp.toPx()
                                 val labelLeft = labelRight - labelWidth
@@ -1584,14 +1742,16 @@ internal fun PlaybackTab(
                                     size = Size(labelWidth, labelHeight),
                                     cornerRadius = CornerRadius(labelHeight / 2f, labelHeight / 2f)
                                 )
-                                drawContext.canvas.nativeCanvas.drawText(
-                                    percentageLabel,
-                                    labelRight - horizontalPadding,
-                                    markerY - (fontMetrics.ascent + fontMetrics.descent) / 2f,
-                                    melodyPitchLabelPaint
-                                )
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            percentageLabel,
+                                            labelRight - horizontalPadding,
+                                            markerY - (reusablePitchLabelFontMetrics.ascent + reusablePitchLabelFontMetrics.descent) / 2f,
+                                            melodyPitchLabelPaint
+                                        )
+                                    }
+                                }
                             }
-                        }
+                        )
                     }
                 }
 
@@ -1719,7 +1879,7 @@ internal fun PlaybackTab(
                                             .height(PLAYBACK_MELODY_FUNCTION_CAPTION_HEIGHT),
                                         verticalAlignment = Alignment.Bottom
                                     ) {
-                                        Spacer(Modifier.width(PLAYBACK_ROW_LABEL_WIDTH))
+                                        Spacer(Modifier.width(PLAYBACK_ROW_LABEL_WIDTH + PLAYBACK_ROW_LABEL_GAP))
                                         Row(Modifier.weight(1f).fillMaxHeight()) {
                                             Spacer(Modifier.weight(1f))
                                             PlaybackMelodyFunctionCaption(
@@ -1732,6 +1892,7 @@ internal fun PlaybackTab(
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth().height(PLAYBACK_MELODY_ROW_HEIGHT),
+                                        horizontalArrangement = Arrangement.spacedBy(PLAYBACK_ROW_LABEL_GAP),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         PlaybackRowLabel("Melody")
@@ -1770,155 +1931,213 @@ internal fun PlaybackTab(
                                 // rows but does not remove them: the captions and the row heights
                                 // stay put so the stack never shifts and the fader beside it
                                 // always ends level with the chord-tone cards.
-                                val soundingChord = currentChord?.takeUnless { chord ->
-                                    (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
-                                        (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
+                                val romanDisplay = remember(soundingChord, activeKey, useRelativeIonianContext, ionianContextKey) {
+                                    soundingChord?.let { chord ->
+                                        val symbol = if (useRelativeIonianContext) ChordInterpreter.getRelativeIonianRomanSymbol(chord, activeKey, ionianContextKey) else ChordInterpreter.getRomanSymbol(chord, activeKey)
+                                        RomanNumeralDisplay.fromChord(symbol, chord["borrowed"])
+                                    }
                                 }
-                                val romanDisplay = soundingChord?.let { chord ->
-                                    val symbol = if (useRelativeIonianContext) ChordInterpreter.getRelativeIonianRomanSymbol(chord, activeKey, ionianContextKey) else ChordInterpreter.getRomanSymbol(chord, activeKey)
-                                    RomanNumeralDisplay.fromChord(symbol, chord["borrowed"])
-                                }
-                                val interpretation = soundingChord?.let { ChordInterpreter.interpret(it, activeKey) }
+                                val interpretation = currentChordInterpretation
                                 val notes = interpretation?.midi.orEmpty()
                                 val rootMidi = interpretation?.rootMidi ?: 0
-                                val spelledRoot = soundingChord?.let { ChordInterpreter.resolveChordRoot(it, activeKey)?.pitch }
+                                val spelledRoot = currentChordSpelledRoot
                                 // The card plays the chord as written, at the song's own
                                 // tempo. The tempo and arpeggio knobs steer the transport,
                                 // not the cards, so neither is read here.
-                                val chordDurationMs = soundingChord?.let { chord ->
-                                    val chordDurationBeats = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
-                                    remainingPlaybackDurationMs(chordDurationBeats, 0.0, baseBpm.toDouble())
+                                val chordDurationMs = remember(soundingChord, baseBpm) {
+                                    soundingChord?.let { chord ->
+                                        val chordDurationBeats = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
+                                        remainingPlaybackDurationMs(chordDurationBeats, 0.0, baseBpm.toDouble())
+                                    }
                                 }
                                 val previewNotes = notes
                                 val degreeSpacing = when { notes.size >= 7 -> 2.dp; notes.size >= 5 -> 4.dp; else -> 6.dp }
                                 val degreeFontSize = when { notes.size >= 7 -> 24.sp; notes.size >= 5 -> 26.sp; else -> 28.sp }
 
                                 Spacer(Modifier.height(PLAYBACK_CARD_ROW_SPACING))
-                                Row(modifier = Modifier.fillMaxWidth().height(PLAYBACK_CHORD_ROW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(PLAYBACK_CHORD_ROW_HEIGHT),
+                                    horizontalArrangement = Arrangement.spacedBy(PLAYBACK_ROW_LABEL_GAP),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     PlaybackRowLabel("Chord")
                                     if (romanDisplay != null) {
-                                        Button(onClick = { chordDurationMs?.let { playCardPreview(previewNotes, durationMs = it) } }, enabled = chordDurationMs != null, modifier = Modifier.weight(1f).fillMaxHeight(), shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RomanNumeralText(display = romanDisplay, fontSize = 32.sp, modifier = Modifier.fillMaxWidth(), minFontSize = 12.sp) }
+                                        Button(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                chordDurationMs?.let { playCardPreview(previewNotes, durationMs = it) }
+                                            },
+                                            enabled = chordDurationMs != null,
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                            shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                RomanNumeralText(display = romanDisplay, fontSize = 32.sp, modifier = Modifier.fillMaxWidth(), minFontSize = 12.sp)
+                                            }
                                         }
                                     } else {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                                 Spacer(Modifier.height(PLAYBACK_CARD_ROW_SPACING))
-                                Row(modifier = Modifier.fillMaxWidth().height(PLAYBACK_CHORD_TONE_ROW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(degreeSpacing), verticalAlignment = Alignment.CenterVertically) {
-                                            PlaybackRowLabel("Chord Tones")
-                                            // Degrees are measured from the chord root, so without one
-                                            // there is nothing to label: hold the row empty instead.
-                                            val toneCards = if (rootMidi > 0) notes else emptyList()
-                                            if (toneCards.isEmpty()) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                            toneCards.forEachIndexed { index, note ->
-                                                // Chord-tone cards describe the chord's internal structure, so
-                                                // their degrees always stay relative to the effective chord root.
-                                                val cardTarget = currentChordToneTargets.getOrNull(index)
-                                                val internalLabel = cardTarget?.label
-                                                    ?: interpretation?.toneLabels?.getOrNull(index).orEmpty()
-                                                val previewNote = cardTarget?.sourceMidi
-                                                    ?: if (useRelativeIonianContext) (spelledRoot?.let { ionianContextPreviewAudioNote(note, it, ionianContextKey) } ?: ionianContextPreviewAudioNote(note, ionianContextKey)) ?: note else note
-                                                Surface(
-                                                    modifier = Modifier.weight(1f).fillMaxHeight()
-                                                        .semantics { contentDescription = "Play scale degree $internalLabel. Double tap to sing it back." }
-                                                        .combinedClickable(
-                                                            onClick = {
-                                                                playCardPreview(listOf(tessituraPreviewMidi(previewNote)))
-                                                            },
-                                                            onDoubleClick = {
-                                                                requestSingingTargets(
-                                                                    SingingTargetRequest(
-                                                                        first = SingingTargetNote(previewNote, internalLabel),
-                                                                        second = null,
-                                                                        requestId = 0
-                                                                    )
-                                                                )
-                                                            }
-                                                        ),
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                                ) {
-                                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        ScaleDegreeText(label = internalLabel, fontSize = degreeFontSize, modifier = Modifier.fillMaxWidth(), minFontSize = 12.sp)
-                                                    }
-                                                } }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(PLAYBACK_CHORD_TONE_ROW_HEIGHT),
+                                    horizontalArrangement = Arrangement.spacedBy(PLAYBACK_ROW_LABEL_GAP),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    PlaybackRowLabel("Chord Tones")
+                                    // Degrees are measured from the chord root, so without one
+                                    // there is nothing to label: hold the row empty instead.
+                                    val toneCards = if (rootMidi > 0) notes else emptyList()
+                                    Row(
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        horizontalArrangement = Arrangement.spacedBy(degreeSpacing),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (toneCards.isEmpty()) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
+                                        toneCards.forEachIndexed { index, note ->
+                                            // Chord-tone cards describe the chord's internal structure, so
+                                            // their degrees always stay relative to the effective chord root.
+                                            val cardTarget = currentChordToneTargets.getOrNull(index)
+                                            val internalLabel = cardTarget?.label
+                                                ?: interpretation?.toneLabels?.getOrNull(index).orEmpty()
+                                            val previewNote = cardTarget?.sourceMidi
+                                                ?: if (useRelativeIonianContext) (spelledRoot?.let { ionianContextPreviewAudioNote(note, it, ionianContextKey) } ?: ionianContextPreviewAudioNote(note, ionianContextKey)) ?: note else note
+                                            Surface(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .semantics { contentDescription = "Play scale degree $internalLabel. Double tap to sing it back." }
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            playCardPreview(listOf(tessituraPreviewMidi(previewNote)))
+                                                        },
+                                                        onDoubleClick = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            requestSingingTargets(
+                                                                SingingTargetRequest(
+                                                                    first = SingingTargetNote(previewNote, internalLabel),
+                                                                    second = null,
+                                                                    requestId = 0
+                                                                )
+                                                            )
+                                                        }
+                                                    ),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                border = BorderStroke(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                                )
+                                            ) {
+                                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    ScaleDegreeText(label = internalLabel, fontSize = degreeFontSize, modifier = Modifier.fillMaxWidth(), minFontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.Top
                     ) {
+                        PlaybackDial(
+                            label = "Tempo",
+                            valueLabel = "${tempoPercent.roundToInt()}%",
+                            value = tempoPercent,
+                            onValueChange = onTempoPercentChange,
+                            valueRange = 0f..200f,
+                            steps = 200,
+                            onTap = { onTempoPercentChange(DEFAULT_PLAYBACK_TEMPO_PERCENT) },
+                            defaultValue = DEFAULT_PLAYBACK_TEMPO_PERCENT,
+                            modifier = Modifier.weight(1f).testTag(PLAYBACK_TEMPO_DIAL_TEST_TAG)
+                        )
+                        if (!isSimpleMode) {
                             PlaybackDial(
-                                label = "Tempo",
-                                valueLabel = "${tempoPercent.roundToInt()}%",
-                                value = tempoPercent,
-                                onValueChange = onTempoPercentChange,
-                                valueRange = 0f..200f,
-                                steps = 200,
-                                onTap = { onTempoPercentChange(100f) },
-                                modifier = Modifier.weight(1f).testTag(PLAYBACK_TEMPO_DIAL_TEST_TAG)
-                            )
-                            if (!isSimpleMode) {
-                                PlaybackDial(
-                                    label = "Arpeggiate\n(cycles per beat)",
-                                    valueLabel = if (rootPulsesEnabled) {
-                                        "Off"
-                                    } else {
-                                        PLAYBACK_ARPEGGIO_OPTIONS[effectiveArpeggioIndex].label
-                                    },
-                                    value = effectiveArpeggioIndex.toFloat(),
-                                    onValueChange = {
-                                        onArpeggioOptionIndexChange(
-                                            it.roundToInt().coerceIn(PLAYBACK_ARPEGGIO_OPTIONS.indices)
-                                        )
-                                    },
-                                    valueRange = 0f..PLAYBACK_ARPEGGIO_OPTIONS.lastIndex.toFloat(),
-                                    steps = PLAYBACK_ARPEGGIO_OPTIONS.lastIndex,
-                                    onTap = {
-                                        onArpeggioOptionIndexChange(DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !rootPulsesEnabled
-                                )
-                            }
-                            val melodyPercent = (melodyChordBalance * 100f).roundToInt()
-                            val chordPercent = 100 - melodyPercent
-                            PlaybackDial(
-                                label = "Melody / Chord\nVolume Mix",
-                                valueLabel = "$melodyPercent / $chordPercent",
-                                value = melodyChordBalance,
-                                onValueChange = onMelodyChordBalanceChange,
-                                valueRange = 0f..1f,
-                                steps = 100,
-                                ringLabels = listOf("Chord", "Melody"),
-                                onTap = { onMelodyChordBalanceChange(DEFAULT_MELODY_CHORD_BALANCE) },
-                                modifier = Modifier.weight(1f)
+                                label = "Arpeggiate\n(cycles per beat)",
+                                valueLabel = if (rootPulsesEnabled) {
+                                    "Off"
+                                } else {
+                                    PLAYBACK_ARPEGGIO_OPTIONS[effectiveArpeggioIndex].label
+                                },
+                                value = effectiveArpeggioIndex.toFloat(),
+                                onValueChange = {
+                                    onArpeggioOptionIndexChange(
+                                        it.roundToInt().coerceIn(PLAYBACK_ARPEGGIO_OPTIONS.indices)
+                                    )
+                                },
+                                valueRange = 0f..PLAYBACK_ARPEGGIO_OPTIONS.lastIndex.toFloat(),
+                                steps = PLAYBACK_ARPEGGIO_OPTIONS.lastIndex,
+                                onTap = {
+                                    onArpeggioOptionIndexChange(DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX)
+                                },
+                                defaultValue = DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX.toFloat(),
+                                modifier = Modifier.weight(1f),
+                                enabled = !rootPulsesEnabled
                             )
                         }
+                        val melodyPercent = (melodyChordBalance * 100f).roundToInt()
+                        val chordPercent = 100 - melodyPercent
+                        PlaybackDial(
+                            label = "Melody / Chord\nVolume Mix",
+                            valueLabel = "$melodyPercent / $chordPercent",
+                            value = melodyChordBalance,
+                            onValueChange = onMelodyChordBalanceChange,
+                            valueRange = 0f..1f,
+                            steps = 100,
+                            ringLabels = PLAYBACK_MIX_RING_LABELS,
+                            onTap = { onMelodyChordBalanceChange(DEFAULT_MELODY_CHORD_BALANCE) },
+                            defaultValue = DEFAULT_MELODY_CHORD_BALANCE,
+                            bipolarFromDefault = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.weight(1f))
 
                     persistentPitchController.errorMessage?.let { message ->
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                     playbackState.error?.let { message ->
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
