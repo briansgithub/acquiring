@@ -79,7 +79,8 @@ internal data class GlyphPlacement(
     val text: String,
     val xPx: Float,
     val centerYOffsetPx: Float,
-    val style: GlyphStyle
+    val style: GlyphStyle,
+    val baselineYOffsetPx: Float = centerYOffsetPx
 )
 
 internal data class MeasuredRomanNumeral(
@@ -104,7 +105,8 @@ internal data class MeasuredRomanNumeralDisplay(
     val bottomPx: Float,
     val romanCenterYOffsetPx: Float,
     val borrowedCenterYOffsetPx: Float,
-    val borrowedWidthPx: Float
+    val borrowedWidthPx: Float,
+    val borrowedBaselineYOffsetPx: Float = borrowedCenterYOffsetPx
 ) {
     val heightPx: Float get() = bottomPx - topPx
 }
@@ -125,6 +127,7 @@ internal class RomanNumeralPainter(
     ).apply {
         textAlign = Paint.Align.LEFT
     }
+    private val reusableFontMetrics = Paint.FontMetrics()
 
     private val tokenCache = object : LinkedHashMap<String, List<RomanNumeralPart>>(64, 0.75f, true) {
         override fun removeEldestEntry(
@@ -194,13 +197,14 @@ internal class RomanNumeralPainter(
 
         var top = Float.POSITIVE_INFINITY
         var bottom = Float.NEGATIVE_INFINITY
-        glyphs.forEach { glyph ->
+        for (i in glyphs.indices) {
+            val glyph = glyphs[i]
             configurePaint(glyph.style, baseFontSizePx)
-            val centerY = glyph.centerYOffsetPx
-            val metrics = paint.fontMetrics
-            val baseline = baselineForMiddle(centerY, metrics)
-            top = min(top, baseline + metrics.ascent)
-            bottom = max(bottom, baseline + metrics.descent)
+            paint.getFontMetrics(reusableFontMetrics)
+            val baseline = baselineForMiddle(glyph.centerYOffsetPx, reusableFontMetrics)
+            glyphs[i] = glyph.copy(baselineYOffsetPx = baseline)
+            top = min(top, baseline + reusableFontMetrics.ascent)
+            bottom = max(bottom, baseline + reusableFontMetrics.descent)
         }
 
         if (!top.isFinite() || !bottom.isFinite()) {
@@ -243,10 +247,10 @@ internal class RomanNumeralPainter(
         val centerOffset = baseFontSizePx * BORROWED_ROW_OFFSET
         configurePaint(GlyphStyle.BORROWED, baseFontSizePx)
         val borrowedWidth = paint.measureText(borrowedLabel)
-        val metrics = paint.fontMetrics
-        val borrowedBaseline = baselineForMiddle(centerOffset, metrics)
-        val borrowedTop = borrowedBaseline + metrics.ascent
-        val borrowedBottom = borrowedBaseline + metrics.descent
+        paint.getFontMetrics(reusableFontMetrics)
+        val borrowedBaseline = baselineForMiddle(centerOffset, reusableFontMetrics)
+        val borrowedTop = borrowedBaseline + reusableFontMetrics.ascent
+        val borrowedBottom = borrowedBaseline + reusableFontMetrics.descent
 
         return MeasuredRomanNumeralDisplay(
             display = display,
@@ -257,8 +261,25 @@ internal class RomanNumeralPainter(
             bottomPx = max(roman.bottomPx - centerOffset, borrowedBottom),
             romanCenterYOffsetPx = -centerOffset,
             borrowedCenterYOffsetPx = centerOffset,
-            borrowedWidthPx = borrowedWidth
+            borrowedWidthPx = borrowedWidth,
+            borrowedBaselineYOffsetPx = borrowedBaseline
         ).also { displayMeasureCache[cacheKey] = it }
+    }
+
+    private data class FitDisplayKey(
+        val display: RomanNumeralDisplay,
+        val minBits: Int,
+        val maxBits: Int,
+        val widthPx: Int,
+        val heightPx: Int,
+        val topGapBits: Int
+    )
+
+    private val fitDisplayCache = object :
+        LinkedHashMap<FitDisplayKey, MeasuredRomanNumeralDisplay?>(128, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<FitDisplayKey, MeasuredRomanNumeralDisplay?>?
+        ): Boolean = size > 512
     }
 
     fun fitDisplay(
@@ -270,6 +291,15 @@ internal class RomanNumeralPainter(
         verticalTopGapPx: Float = 0f
     ): MeasuredRomanNumeralDisplay? {
         if (maxWidthPx <= 0f || maxHeightPx <= 0f) return null
+        val key = FitDisplayKey(
+            display = display,
+            minBits = minFontSizePx.toBits(),
+            maxBits = maxFontSizePx.toBits(),
+            widthPx = maxWidthPx.toInt(),
+            heightPx = maxHeightPx.toInt(),
+            topGapBits = verticalTopGapPx.toBits()
+        )
+        if (fitDisplayCache.containsKey(key)) return fitDisplayCache[key]
 
         fun fits(layout: MeasuredRomanNumeralDisplay): Boolean {
             val horizontalSafety = max(1.5f, layout.baseFontSizePx * 0.06f)
@@ -278,11 +308,21 @@ internal class RomanNumeralPainter(
                 layout.heightPx + verticalTopGapPx + verticalSafety <= maxHeightPx
         }
 
+        val clampedMax = max(minFontSizePx, maxFontSizePx)
+        val maximum = measureDisplay(display, clampedMax)
+        if (fits(maximum)) {
+            fitDisplayCache[key] = maximum
+            return maximum
+        }
+
         val minimum = measureDisplay(display, minFontSizePx)
-        if (!fits(minimum)) return null
+        if (!fits(minimum)) {
+            fitDisplayCache[key] = null
+            return null
+        }
 
         var low = minFontSizePx
-        var high = max(minFontSizePx, maxFontSizePx)
+        var high = clampedMax
         var best = minimum
         repeat(12) {
             val middle = (low + high) / 2f
@@ -294,6 +334,7 @@ internal class RomanNumeralPainter(
                 high = middle
             }
         }
+        fitDisplayCache[key] = best
         return best
     }
 
@@ -314,13 +355,10 @@ internal class RomanNumeralPainter(
 
         val borrowedLabel = layout.display.borrowedLabel ?: return
         configurePaint(GlyphStyle.BORROWED, layout.baseFontSizePx, color)
-        val metrics = paint.fontMetrics
-        val borrowedCenterY = centerY + layout.borrowedCenterYOffsetPx
-        val baseline = baselineForMiddle(borrowedCenterY, metrics)
         canvas.drawText(
             borrowedLabel,
             centerX - layout.borrowedWidthPx / 2f,
-            baseline,
+            centerY + layout.borrowedBaselineYOffsetPx,
             paint
         )
     }
@@ -333,12 +371,11 @@ internal class RomanNumeralPainter(
         color: Int
     ) {
         val left = centerX - layout.widthPx / 2f
-        layout.placements().forEach { glyph ->
+        val glyphs = layout.placements()
+        for (i in glyphs.indices) {
+            val glyph = glyphs[i]
             configurePaint(glyph.style, layout.baseFontSizePx, color)
-            val metrics = paint.fontMetrics
-            val glyphCenterY = centerY + glyph.centerYOffsetPx
-            val baseline = baselineForMiddle(glyphCenterY, metrics)
-            canvas.drawText(glyph.text, left + glyph.xPx, baseline, paint)
+            canvas.drawText(glyph.text, left + glyph.xPx, centerY + glyph.baselineYOffsetPx, paint)
         }
     }
 
@@ -503,6 +540,9 @@ internal class RomanNumeralPainter(
     }
 }
 
+private val SHARED_ROMAN_NUMERAL_PAINTER: ThreadLocal<RomanNumeralPainter> =
+    ThreadLocal.withInitial { RomanNumeralPainter() }
+
 @Composable
 internal fun RomanNumeralText(
     display: RomanNumeralDisplay,
@@ -514,7 +554,7 @@ internal fun RomanNumeralText(
 ) {
     val density = LocalDensity.current
     val inspectionMode = LocalInspectionMode.current
-    val painter = remember { RomanNumeralPainter() }
+    val painter = SHARED_ROMAN_NUMERAL_PAINTER.get()!!
     val resolvedColor = if (color == Color.Unspecified) {
         androidx.compose.material3.LocalContentColor.current
     } else {

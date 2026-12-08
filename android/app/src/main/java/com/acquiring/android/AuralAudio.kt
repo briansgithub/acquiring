@@ -203,12 +203,23 @@ internal class AuralAudio(
                 var pending = 0
                 while (true) {
                     ensureActive()
-                    if(streaming != null && rendered < plan.frameCount) {
-                        if(pending == 0) { pending=minOf(block.size,plan.frameCount-rendered); renderer.renderAudioInto(block,pending) }
-                        val written=streaming.write(block,pending)
-                        check(written >= 0) { "Audio output write failed." }
-                        rendered += written; pending -= written
-                        if(pending > 0 && written > 0) block.copyInto(block,0,written,written+pending)
+                    if (streaming != null && rendered < plan.frameCount) {
+                        var burst = 0
+                        while (rendered < plan.frameCount && burst < 4) {
+                            if (pending == 0) {
+                                pending = minOf(block.size, plan.frameCount - rendered)
+                                renderer.renderAudioInto(block, pending)
+                            }
+                            val written = streaming.write(block, pending)
+                            check(written >= 0) { "Audio output write failed." }
+                            rendered += written
+                            pending -= written
+                            if (pending > 0 && written > 0) {
+                                block.copyInto(block, 0, written, written + pending)
+                            }
+                            burst++
+                            if (written == 0 || pending > 0) break
+                        }
                     }
                     val frames = sink!!.playedFrames
                     if (!notified && frames > exposureFrame) {
@@ -219,7 +230,7 @@ internal class AuralAudio(
                     }
                     if (frames >= plan.frameCount) break
                     check(clockMs() < deadline) { "Audio playback stalled. Try listening again." }
-                    delay(if(streaming != null) 2 else 12)
+                    delay(if (streaming != null) 16 else 12)
                 }
             }
         } finally {

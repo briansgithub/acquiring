@@ -307,34 +307,67 @@ private fun isPitchInKey(pitchClass: Int, key: KeyInfo): Boolean =
 
 private fun SpelledPitch.pitchClass(): Int = Math.floorMod(chromaticPosition, 12)
 
-internal fun buildMelodyFunctionInput(
-    section: ExtractedSection,
-    melody: List<MelodyNote>,
-    activeNote: MelodyNote?,
-    activeChord: JsonObject?
-): MelodyFunctionInput {
-    val note = activeNote?.takeUnless { it.isRest || it.duration <= 0.0 }
-    val notePitch = note?.let {
-        MusicTheory.resolveScaleDegreePitch(
-            it.sd,
-            it.octave,
-            section.getKeyAtBeat(normalizePlaybackBeat(it.beat))
+/** Pre-sorted section index that avoids re-sorting notes/chords and re-running ChordInterpreter per melody note. */
+internal class MelodyFunctionIndex(
+    private val section: ExtractedSection,
+    melody: List<MelodyNote>
+) {
+    private data class TimedChordContext(
+        val sourceIndex: Int,
+        val onset: Double,
+        val duration: Double,
+        val chord: JsonObject
+    )
+
+    private val orderedNotes: List<MelodyNote> = melody.withIndex()
+        .sortedWith(
+            compareBy<IndexedValue<MelodyNote>> { normalizePlaybackBeat(it.value.beat) }
+                .thenBy { it.index }
         )
-    }
-    val key = note?.let { section.getKeyAtBeat(normalizePlaybackBeat(it.beat)) }
-        ?: section.getKeyAtBeat(1.0)
-    if (note == null || notePitch == null) {
-        return MelodyFunctionInput(null, "", key, emptyList())
+        .map { it.value }
+
+    private val noteIndexByIdentity = java.util.IdentityHashMap<MelodyNote, Int>(orderedNotes.size).apply {
+        orderedNotes.forEachIndexed { idx, note -> put(note, idx) }
     }
 
-    val orderedNotes = melody.withIndex()
-        .sortedWith(compareBy<IndexedValue<MelodyNote>> { normalizePlaybackBeat(it.value.beat) }
-            .thenBy { it.index })
-    val activeIndex = orderedNotes.indexOfFirst { it.value === activeNote }
-        .takeIf { it >= 0 }
-        ?: orderedNotes.indexOfFirst { it.value == activeNote }
-    fun connectedPitch(index: Int): SpelledPitch? {
-        val adjacent = orderedNotes.getOrNull(index)?.value
+    private val orderedChords: List<TimedChordContext> = section.chords.mapIndexed { index, chord ->
+        TimedChordContext(
+            sourceIndex = index,
+            onset = normalizePlaybackBeat((chord["beat"] as? JsonPrimitive)?.doubleOrNull ?: 1.0),
+            duration = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0,
+            chord = chord
+        )
+    }.sortedWith(compareBy<TimedChordContext> { it.onset }.thenBy { it.sourceIndex })
+
+    private val chordIndexByIdentity = java.util.IdentityHashMap<JsonObject, Int>(orderedChords.size).apply {
+        orderedChords.forEachIndexed { idx, ctx -> put(ctx.chord, idx) }
+    }
+
+    private val cachedChordTones = arrayOfNulls<List<MelodyFunctionChordTone>>(orderedChords.size)
+    private val computedChordTones = BooleanArray(orderedChords.size)
+
+    private fun tonesAt(chordIndex: Int): List<MelodyFunctionChordTone>? {
+        if (chordIndex !in orderedChords.indices) return null
+        if (computedChordTones[chordIndex]) return cachedChordTones[chordIndex]
+        computedChordTones[chordIndex] = true
+        val event = orderedChords[chordIndex]
+        val chord = event.chord
+        val isRest = (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
+            (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
+        if (isRest) {
+            cachedChordTones[chordIndex] = null
+            return null
+        }
+        val interpretation = ChordInterpreter.interpret(chord, section.getKeyAtBeat(event.onset))
+        val tones = interpretation.midi.mapIndexed { index, midi ->
+            MelodyFunctionChordTone(Math.floorMod(midi, 12), interpretation.toneLabels.getOrElse(index) { "" })
+        }
+        cachedChordTones[chordIndex] = tones
+        return tones
+    }
+
+    private fun connectedPitch(index: Int): SpelledPitch? {
+        val adjacent = orderedNotes.getOrNull(index)
             ?.takeUnless { it.isRest || it.duration <= 0.0 }
             ?: return null
         return MusicTheory.resolveScaleDegreePitch(
@@ -343,71 +376,69 @@ internal fun buildMelodyFunctionInput(
             section.getKeyAtBeat(normalizePlaybackBeat(adjacent.beat))
         )
     }
-    val previousPitch = connectedPitch(activeIndex - 1)
-    val nextPitch = connectedPitch(activeIndex + 1)
 
-    data class TimedChordContext(
-        val sourceIndex: Int,
-        val onset: Double,
-        val duration: Double,
-        val chord: JsonObject
-    )
-    val orderedChords = section.chords.mapIndexed { index, chord ->
-        TimedChordContext(
-            sourceIndex = index,
-            onset = normalizePlaybackBeat((chord["beat"] as? JsonPrimitive)?.doubleOrNull ?: 1.0),
-            duration = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0,
-            chord = chord
-        )
-    }.sortedWith(compareBy<TimedChordContext> { it.onset }.thenBy { it.sourceIndex })
-    val currentChordIndex = orderedChords.indexOfFirst { it.chord === activeChord }
-        .takeIf { it >= 0 }
-        ?: orderedChords.indexOfFirst { it.chord == activeChord }
-    val currentEvent = orderedChords.getOrNull(currentChordIndex)
-    val previousEvent = orderedChords.getOrNull(currentChordIndex - 1)
-    val nextEvent = orderedChords.getOrNull(currentChordIndex + 1)
-
-    fun JsonObject?.isRestChord(): Boolean = this == null ||
-        (this["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
-        (this["rest"] as? JsonPrimitive)?.booleanOrNull == true
-    fun tones(event: TimedChordContext?): List<MelodyFunctionChordTone>? {
-        val chord = event?.chord
-        if (chord.isRestChord()) return null
-        val interpretation = ChordInterpreter.interpret(chord!!, section.getKeyAtBeat(event.onset))
-        return interpretation.midi.mapIndexed { index, midi ->
-            MelodyFunctionChordTone(Math.floorMod(midi, 12), interpretation.toneLabels.getOrElse(index) { "" })
+    fun buildInput(activeNote: MelodyNote?, activeChord: JsonObject?): MelodyFunctionInput {
+        val note = activeNote?.takeUnless { it.isRest || it.duration <= 0.0 }
+        val key = note?.let { section.getKeyAtBeat(normalizePlaybackBeat(it.beat)) }
+            ?: section.getKeyAtBeat(1.0)
+        val notePitch = note?.let {
+            MusicTheory.resolveScaleDegreePitch(it.sd, it.octave, key)
         }
-    }
-    val currentTones = tones(currentEvent)
-    val previousTones = tones(previousEvent).orEmpty()
-    val nextTones = tones(nextEvent).orEmpty()
-    val notePc = notePitch.pitchClass()
-    val noteOnset = normalizePlaybackBeat(note.beat)
-    val noteEnd = noteOnset + note.duration
-    val chordChangesDuringNote = orderedChords.count { event ->
-        event.onset > noteOnset && event.onset < noteEnd
-    }
+        if (note == null || notePitch == null) {
+            return MelodyFunctionInput(null, "", key, emptyList())
+        }
 
-    return MelodyFunctionInput(
-        currentPitch = notePitch,
-        scaleDegreeLabel = MusicTheory.getDegreeLabelFromSpelling(notePitch, key),
-        key = key,
-        chordTones = currentTones,
-        previousPitch = previousPitch,
-        nextPitch = nextPitch,
-        previousIsCurrentChordTone = previousPitch?.pitchClass()?.let { pc ->
-            currentTones.orEmpty().any { it.pitchClass == pc }
-        } == true,
-        nextIsCurrentChordTone = nextPitch?.pitchClass()?.let { pc ->
-            currentTones.orEmpty().any { it.pitchClass == pc }
-        } == true,
-        currentWasPreviousChordTone = previousTones.any { it.pitchClass == notePc },
-        currentWillBeNextChordTone = nextTones.any { it.pitchClass == notePc },
-        arrivedBeforeNextChord = nextEvent?.let { noteOnset < it.onset } == true,
-        heldAcrossChordChange = currentEvent?.let { noteOnset < it.onset } == true,
-        chordChangesDuringNote = chordChangesDuringNote
-    )
+        val activeIndex = noteIndexByIdentity[activeNote]
+            ?: orderedNotes.indexOfFirst { it == activeNote }
+        val previousPitch = connectedPitch(activeIndex - 1)
+        val nextPitch = connectedPitch(activeIndex + 1)
+
+        val currentChordIndex = activeChord?.let { chordIndexByIdentity[it] }
+            ?: if (activeChord != null) orderedChords.indexOfFirst { it.chord == activeChord } else -1
+        val currentEvent = orderedChords.getOrNull(currentChordIndex)
+        val nextEvent = orderedChords.getOrNull(currentChordIndex + 1)
+
+        val currentTones = tonesAt(currentChordIndex)
+        val previousTones = tonesAt(currentChordIndex - 1).orEmpty()
+        val nextTones = tonesAt(currentChordIndex + 1).orEmpty()
+        val notePc = notePitch.pitchClass()
+        val noteOnset = normalizePlaybackBeat(note.beat)
+        val noteEnd = noteOnset + note.duration
+        var chordChangesDuringNote = 0
+        for (i in orderedChords.indices) {
+            val onset = orderedChords[i].onset
+            if (onset >= noteEnd) break
+            if (onset > noteOnset) chordChangesDuringNote++
+        }
+
+        return MelodyFunctionInput(
+            currentPitch = notePitch,
+            scaleDegreeLabel = MusicTheory.getDegreeLabelFromSpelling(notePitch, key),
+            key = key,
+            chordTones = currentTones,
+            previousPitch = previousPitch,
+            nextPitch = nextPitch,
+            previousIsCurrentChordTone = previousPitch?.pitchClass()?.let { pc ->
+                currentTones.orEmpty().any { it.pitchClass == pc }
+            } == true,
+            nextIsCurrentChordTone = nextPitch?.pitchClass()?.let { pc ->
+                currentTones.orEmpty().any { it.pitchClass == pc }
+            } == true,
+            currentWasPreviousChordTone = previousTones.any { it.pitchClass == notePc },
+            currentWillBeNextChordTone = nextTones.any { it.pitchClass == notePc },
+            arrivedBeforeNextChord = nextEvent?.let { noteOnset < it.onset } == true,
+            heldAcrossChordChange = currentEvent?.let { noteOnset < it.onset } == true,
+            chordChangesDuringNote = chordChangesDuringNote
+        )
+    }
 }
+
+internal fun buildMelodyFunctionInput(
+    section: ExtractedSection,
+    melody: List<MelodyNote>,
+    activeNote: MelodyNote?,
+    activeChord: JsonObject?
+): MelodyFunctionInput = MelodyFunctionIndex(section, melody).buildInput(activeNote, activeChord)
 
 internal fun annotateMelodyVoiceCues(
     section: ExtractedSection,
@@ -416,9 +447,10 @@ internal fun annotateMelodyVoiceCues(
 ): List<PlaybackTimelineEvent> {
     val playable = melody.filter { !it.isRest && it.duration > 0.0 }
     if (playable.isEmpty()) return events
+    val functionIndex = MelodyFunctionIndex(section, melody)
     fun cueAt(note: MelodyNote, beat: Double): String? = spokenMelodyFunction(
         describeMelodyFunction(
-            buildMelodyFunctionInput(section, melody, note, activeChordAtBeat(section, beat))
+            functionIndex.buildInput(note, activeChordAtBeat(section, beat))
         )
     )
     val soundingMidis = melody.map { note ->
@@ -428,7 +460,13 @@ internal fun annotateMelodyVoiceCues(
                 kotlin.math.abs(it.startBeat - note.beat.coerceAtLeast(1.0)) < 1e-6
         }?.fullMidiNotes?.firstOrNull()
     }
-    val spokenMidis = spokenMelodyRegister(soundingMidis)
+    val phraseBreaks = melody.mapIndexed { index, note ->
+        if (index == 0) false else {
+            val prev = melody[index - 1]
+            prev.isRest || (note.beat - (prev.beat + prev.duration)) > 0.125
+        }
+    }
+    val spokenMidis = spokenMelodyRegister(soundingMidis, phraseBreaks)
     val annotated = events.toMutableList()
     for (note in playable) {
         val noteIndex = melody.indexOfFirst { it === note }

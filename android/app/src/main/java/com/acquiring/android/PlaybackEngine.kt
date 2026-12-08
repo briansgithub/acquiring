@@ -73,8 +73,11 @@ enum class PlaybackRootDegreeCue {
         get() = speaksRootDegree || speaksMelodyFunction
 }
 
+private val CAMEL_CASE_BOUNDARY_REGEX = Regex("([a-z])([A-Z])")
+private const val INV_SHORT_MAX = 1.0 / Short.MAX_VALUE
+
 internal fun spokenModeName(scale: String): String =
-    scale.replace(Regex("([a-z])([A-Z])"), "$1 $2").lowercase()
+    scale.replace(CAMEL_CASE_BOUNDARY_REGEX, "$1 $2").lowercase()
 
 internal fun modeAnnouncement(
     previousScale: String?,
@@ -238,21 +241,28 @@ internal class PlaybackPcmRenderer(
     private var timeline: PlaybackTimeline,
     initialConfig: PlaybackConfig,
     private val sampleRate: Int = AppAudioOutput.sampleRate,
-    private val spokenRootDegrees: SpokenRootDegreeClips = SpokenRootDegreeClips()
+    private val spokenRootDegrees: SpokenRootDegreeClips = SpokenRootDegreeClips(),
+    private val phraseCache: SpokenPhraseCache = SpokenPhraseCache(spokenRootDegrees)
 ) {
-    private data class ActiveEvent(
-        val event: PlaybackTimelineEvent,
-        val oscillators: List<SynthVoice>,
-        val rootPulses: List<List<SynthVoice>>,
-        val pulsesPerBeat: Int = 0,
-        val pulsesPerChord: Boolean = false,
-        val arpeggiateCycles: Double,
-        var ageFrames: Long = 0,
-        var transitionGain: Double = 1.0,
-        var transitionFramesRemaining: Int = 0,
-        var transitionStep: Double = 0.0,
-        val fadingOut: Boolean = false
-    )
+    // Read for every voice on every sample, so fields are plain JVM fields and voices
+    // live in arrays rather than behind List accessors.
+    private class ActiveEvent(
+        @JvmField val event: PlaybackTimelineEvent,
+        @JvmField val oscillators: Array<SynthVoice>,
+        @JvmField val rootPulses: Array<Array<SynthVoice>>,
+        @JvmField val pulsesPerBeat: Int,
+        @JvmField val pulsesPerChord: Boolean,
+        @JvmField val arpeggiateCycles: Double,
+        @JvmField var transitionGain: Double,
+        @JvmField var transitionFramesRemaining: Int,
+        @JvmField var transitionStep: Double
+    ) {
+        @JvmField val startBeat = event.startBeat
+        @JvmField val endBeat = event.endBeat
+        @JvmField val melody = event.layer == PlaybackAudioLayer.MELODY
+        @JvmField var ageFrames = 0L
+        @JvmField var fadingOut = false
+    }
 
     private data class SpokenNumber(
         val event: PlaybackTimelineEvent,
@@ -273,20 +283,83 @@ internal class PlaybackPcmRenderer(
         var renderedFrames: Int = 0
     )
 
-    private val phraseCache = SpokenPhraseCache(spokenRootDegrees)
+    private data class FadingSpokenNumber(
+        val voice: SpokenNumber,
+        var remainingFrames: Int,
+        val totalFrames: Int
+    )
+
     private val preparedVoices = mutableMapOf<Long, ShortArray>()
     private var config = initialConfig.sanitized()
     private var beat = timeline.startBeat
     private var nextEventIndex = 0
     private val activeEvents = mutableListOf<ActiveEvent>()
     private var spokenNumber: SpokenNumber? = null
+    private var fadingSpokenNumber: FadingSpokenNumber? = null
     private var spokenMode: SpokenMode? = null
+    private var spokenMelodyPitchByEventId: Map<Long, Int> = emptyMap()
+    private var chordSpokenOctaveShift: Int = 0
+    private var spokenPitchPlanDirty: Boolean = true
+    private var chordEvents: List<PlaybackTimelineEvent> =
+        timeline.events.filter { it.layer == PlaybackAudioLayer.CHORD }
     private var currentMelodyGain = config.melodyGain.toDouble()
     private var currentChordGain = config.chordGain.toDouble()
     private var currentVoiceGain = config.voiceVolume * PLAYBACK_VOICE_MAX_GAIN
     private val crossfadeFrames = (sampleRate * 24 / 1_000.0).roundToInt().coerceAtLeast(1)
+    private val voiceInterruptFadeFrames = (sampleRate * 6 / 1_000.0).roundToInt().coerceAtLeast(1)
+    private val voiceFadeFrames = sampleRate * 0.005
+    private val invVoiceFadeFrames = 1.0 / voiceFadeFrames
+    private val spokenRateScale = sampleRate.toDouble() / SPOKEN_ROOT_DEGREE_SAMPLE_RATE
     internal var continuation: ArrayDeque<QueuedSection>? = null
     private val splices = ArrayList<PlaybackSplice>(2)
+
+    init {
+        if (config.rootDegreeCue.usesVoice) {
+            rebuildSpokenPitchPlan()
+        }
+    }
+
+    private fun ensureSpokenPitchPlan() {
+        if (spokenPitchPlanDirty) rebuildSpokenPitchPlan()
+    }
+
+    private fun rebuildSpokenPitchPlan() {
+        spokenPitchPlanDirty = false
+        val melodyEvents = timeline.events.filter { it.layer == PlaybackAudioLayer.MELODY && it.fullMidiNotes.isNotEmpty() }
+        if (melodyEvents.isEmpty()) {
+            spokenMelodyPitchByEventId = emptyMap()
+        } else {
+            val transposedMidis = melodyEvents.map { it.fullMidiNotes[0] + config.transpose }
+            val breaks = melodyEvents.mapIndexed { index, event ->
+                if (index == 0) false else (event.startBeat - melodyEvents[index - 1].endBeat) > 0.125
+            }
+            val placed = spokenMelodyRegister(transposedMidis, breaks)
+            val map = HashMap<Long, Int>(melodyEvents.size)
+            melodyEvents.forEachIndexed { index, event ->
+                placed.getOrNull(index)?.let { map[event.id] = it }
+            }
+            // Chord events that carry a mid-note melody-function cue inherit that sounding note's spoken pitch.
+            for (event in timeline.events) {
+                if (event.layer == PlaybackAudioLayer.CHORD && event.spokenMelodyCue != null) {
+                    val sounding = melodyEvents.lastOrNull { it.startBeat <= event.startBeat && event.startBeat < it.endBeat }
+                    val inherited = sounding?.let { map[it.id] }
+                        ?: event.melodyCueMidi?.let { foldSpokenVoiceMidi(it + config.transpose) }
+                    if (inherited != null) map[event.id] = inherited
+                }
+            }
+            spokenMelodyPitchByEventId = map
+        }
+
+        val chordRoots = timeline.events.mapNotNull { event ->
+            if (event.layer != PlaybackAudioLayer.CHORD) return@mapNotNull null
+            val rawRoot = when (config.chordMode) {
+                PlaybackChordMode.FULL -> event.fullChordRootMidiNote ?: event.rootMidiNote
+                PlaybackChordMode.ROOT_ONLY -> event.rootMidiNote
+            } ?: return@mapNotNull null
+            rawRoot + config.transpose
+        }
+        chordSpokenOctaveShift = chooseChordSpokenOctaveShift(chordRoots)
+    }
 
     val currentBeat: Double get() = beat
     val finished: Boolean get() = timeline.completionKey != null && beat >= timeline.endBeat
@@ -295,7 +368,12 @@ internal class PlaybackPcmRenderer(
     fun replaceTimeline(newTimeline: PlaybackTimeline, startBeat: Double = newTimeline.startBeat) {
         val samePerformance = timeline.samePerformanceAs(newTimeline)
         timeline = newTimeline
-        if (!samePerformance) seek(startBeat)
+        if (!samePerformance) {
+            chordEvents = newTimeline.events.filter { it.layer == PlaybackAudioLayer.CHORD }
+            spokenPitchPlanDirty = true
+            if (config.rootDegreeCue.usesVoice) rebuildSpokenPitchPlan()
+            seek(startBeat)
+        }
     }
 
     fun seek(requestedBeat: Double, preserveVoiceProgress: Boolean = false) {
@@ -303,6 +381,7 @@ internal class PlaybackPcmRenderer(
         beat = requestedBeat.coerceIn(timeline.startBeat, timeline.endBeat)
         activeEvents.clear()
         spokenNumber = null
+        fadingSpokenNumber = null
         spokenMode = null
         activateEventsAtPosition(fadeIn = false)
         if (previousVoice != null && spokenNumber?.event?.id == previousVoice.event.id) {
@@ -328,13 +407,27 @@ internal class PlaybackPcmRenderer(
         val tempoChanged = sanitized.bpm != config.bpm
         val previousVoice = spokenNumber
         config = sanitized
+        if (pitchChanged || chordModeChanged) {
+            spokenPitchPlanDirty = true
+        }
+        if (config.rootDegreeCue.usesVoice && spokenPitchPlanDirty) {
+            rebuildSpokenPitchPlan()
+        }
 
         if (voiceChanged || tempoChanged) {
             preparedVoices.clear()
             if (!config.rootDegreeCue.usesVoice) {
                 spokenNumber = null
+                fadingSpokenNumber = null
                 spokenMode = null
             } else if (config.bpm > 0.0) {
+                if (cueChanged || lockChanged) {
+                    spokenRootDegrees.prewarmForEventsAsync(
+                        timeline.events,
+                        config.rootDegreeCue,
+                        config.useRelativeIonianContext
+                    )
+                }
                 val speaking = timeline.events.lastOrNull { event ->
                     beat >= event.startBeat && beat < event.endBeat && event.speaksFor(config.rootDegreeCue)
                 }
@@ -355,12 +448,9 @@ internal class PlaybackPcmRenderer(
             }
             activeEvents.filter { !it.fadingOut && it.event.layer in affectedLayers }
                 .forEach { current ->
-                    val replacementIndex = activeEvents.indexOf(current)
-                    activeEvents[replacementIndex] = current.copy(
-                        transitionFramesRemaining = crossfadeFrames,
-                        transitionStep = -current.transitionGain / crossfadeFrames,
-                        fadingOut = true
-                    )
+                    current.transitionFramesRemaining = crossfadeFrames
+                    current.transitionStep = -current.transitionGain / crossfadeFrames
+                    current.fadingOut = true
                 }
             timeline.events
                 .filter { event ->
@@ -399,70 +489,103 @@ internal class PlaybackPcmRenderer(
         val chordStep = (targetChordGain - currentChordGain) / frameCount.coerceAtLeast(1)
         val voiceStep = (targetVoiceGain - currentVoiceGain) / frameCount.coerceAtLeast(1)
 
+        val secondsPerFrame = 1.0 / sampleRate
+        val invAttackFrames = 1.0 / ATTACK_FRAMES
+        val invReleaseFrames = 1.0 / RELEASE_FRAMES
+        val skipMelodyLayer = currentMelodyGain == 0.0 && targetMelodyGain == 0.0
+        val skipChordLayer = currentChordGain == 0.0 && targetChordGain == 0.0
+        val skipVoiceLayer = currentVoiceGain == 0.0 && targetVoiceGain == 0.0
+        val events = activeEvents
+        var cachedBpm = config.bpm
+        var cachedBeatsPerFrame = cachedBpm / (60.0 * sampleRate)
+        var cachedFramesPerBeat = if (cachedBpm > 0.0) 60.0 * sampleRate / cachedBpm else 0.0
         repeat(frameCount) { frame ->
-            val frameBeats = currentBeatsPerFrame
+            val bpm = config.bpm
+            if (bpm != cachedBpm) {
+                cachedBpm = bpm
+                cachedBeatsPerFrame = bpm / (60.0 * sampleRate)
+                cachedFramesPerBeat = if (bpm > 0.0) 60.0 * sampleRate / bpm else 0.0
+            }
+            val frameBeats = cachedBeatsPerFrame
             activateDueEvents(frame, startedEvents)
 
-            var mixed = (renderSpokenNumber(frameBeats) + renderSpokenMode(frameBeats)) * currentVoiceGain
+            val framesPerBeat = cachedFramesPerBeat
+            val playBeat = beat
+            val voiceSample = renderSpokenNumber(frameBeats, skipVoiceLayer) +
+                renderFadingSpokenNumber(skipVoiceLayer) +
+                renderSpokenMode(frameBeats, skipVoiceLayer)
+            var mixed = if (skipVoiceLayer) 0.0 else voiceSample * currentVoiceGain
             var activeIndex = 0
-            while (activeIndex < activeEvents.size) {
-                val active = activeEvents[activeIndex]
-                if (beat >= active.event.endBeat) {
-                    activeEvents.removeAt(activeIndex)
+            while (activeIndex < events.size) {
+                val active = events[activeIndex]
+                if (playBeat >= active.endBeat) {
+                    events.removeAt(activeIndex)
                     continue
                 }
-                val remainingBeats = (active.event.endBeat - beat).coerceAtLeast(0.0)
-                val remainingFrames = if (config.bpm > 0.0) {
-                    remainingBeats * 60.0 * sampleRate / config.bpm
-                } else {
-                    Double.MAX_VALUE
-                }
-                val attack = (active.ageFrames / ATTACK_FRAMES.toDouble()).coerceIn(0.0, 1.0)
-                val release = (remainingFrames / RELEASE_FRAMES).coerceIn(0.0, 1.0)
-                val envelope = minOf(attack, release)
-                val elapsedSeconds = active.ageFrames / sampleRate.toDouble()
-                val layerGain = if (active.event.layer == PlaybackAudioLayer.MELODY) {
-                    currentMelodyGain
-                } else {
-                    currentChordGain
-                }
-                val oscillatorSum = if (active.arpeggiateCycles > 0.0) {
-                    val elapsedBeats = (beat - active.event.startBeat).coerceAtLeast(0.0)
-                    val slotProgress = arpeggioSlotProgress(
-                        elapsedBeats,
-                        active.oscillators.size,
-                        active.arpeggiateCycles
-                    )
-                    val slotEnvelope = minOf(
-                        (slotProgress / 0.08).coerceIn(0.0, 1.0),
-                        ((1.0 - slotProgress) / 0.12).coerceIn(0.0, 1.0)
-                    )
-                    val toneIndex = arpeggioToneIndex(
-                        elapsedBeats,
-                        active.oscillators.size,
-                        active.arpeggiateCycles
-                    )
-                    active.oscillators[toneIndex]
-                        .nextSample(envelope * slotEnvelope, elapsedSeconds, arpeggiated = true) *
-                        NOTE_GAIN * slotEnvelope
-                } else {
-                    var sum = 0.0
-                    var oscillatorIndex = 0
-                    while (oscillatorIndex < active.oscillators.size) {
-                        sum += active.oscillators[oscillatorIndex]
-                            .nextSample(envelope, elapsedSeconds) * NOTE_GAIN
-                        oscillatorIndex++
+                val layerGain = if (active.melody) currentMelodyGain else currentChordGain
+                val skipThisLayer = if (active.melody) skipMelodyLayer else skipChordLayer
+                if (skipThisLayer) {
+                    val oscillators = active.oscillators
+                    if (active.arpeggiateCycles > 0.0) {
+                        val elapsedBeats = (playBeat - active.startBeat).coerceAtLeast(0.0)
+                        val toneIndex = arpeggioToneIndex(
+                            elapsedBeats,
+                            oscillators.size,
+                            active.arpeggiateCycles
+                        )
+                        oscillators[toneIndex].advanceSilent(arpeggiated = true)
+                    } else {
+                        for (oscillator in oscillators) {
+                            oscillator.advanceSilent(arpeggiated = false)
+                        }
                     }
-                    if (active.rootPulses.isEmpty()) sum else sum + renderRootPulse(active, envelope)
+                } else {
+                    val age = active.ageFrames
+                    val attack = if (age >= ATTACK_FRAMES) 1.0 else age * invAttackFrames
+                    val release = if (bpm > 0.0) {
+                        ((active.endBeat - playBeat) * framesPerBeat * invReleaseFrames).coerceIn(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                    val envelope = minOf(attack, release)
+                    val elapsedSeconds = age * secondsPerFrame
+                    val oscillators = active.oscillators
+                    val oscillatorSum = if (active.arpeggiateCycles > 0.0) {
+                        val elapsedBeats = (playBeat - active.startBeat).coerceAtLeast(0.0)
+                        val slotProgress = arpeggioSlotProgress(
+                            elapsedBeats,
+                            oscillators.size,
+                            active.arpeggiateCycles
+                        )
+                        val slotEnvelope = minOf(
+                            (slotProgress / 0.08).coerceIn(0.0, 1.0),
+                            ((1.0 - slotProgress) / 0.12).coerceIn(0.0, 1.0)
+                        )
+                        val toneIndex = arpeggioToneIndex(
+                            elapsedBeats,
+                            oscillators.size,
+                            active.arpeggiateCycles
+                        )
+                        oscillators[toneIndex]
+                            .nextSample(envelope * slotEnvelope, elapsedSeconds, true) *
+                            NOTE_GAIN * slotEnvelope
+                    } else {
+                        var sum = 0.0
+                        for (oscillator in oscillators) {
+                            sum += oscillator.nextSample(envelope, elapsedSeconds, false)
+                        }
+                        sum *= NOTE_GAIN
+                        if (active.rootPulses.isEmpty()) sum else sum + renderRootPulse(active, envelope)
+                    }
+                    mixed += oscillatorSum * envelope * active.transitionGain * layerGain
                 }
-                mixed += oscillatorSum * envelope * active.transitionGain * layerGain
                 active.ageFrames++
 
                 if (active.transitionFramesRemaining > 0) {
                     active.transitionFramesRemaining--
                     active.transitionGain = (active.transitionGain + active.transitionStep).coerceIn(0.0, 1.0)
                     if (active.fadingOut && active.transitionFramesRemaining == 0) {
-                        activeEvents.removeAt(activeIndex)
+                        events.removeAt(activeIndex)
                         continue
                     }
                 }
@@ -512,16 +635,22 @@ internal class PlaybackPcmRenderer(
         } else {
             0.0
         }
-        return active.rootPulses[index].sumOf { voice ->
-            voice.nextSample(envelope * pulseEnvelope, elapsedSeconds) * NOTE_GAIN * pulseEnvelope
+        var sum = 0.0
+        for (voice in active.rootPulses[index]) {
+            sum += voice.nextSample(envelope * pulseEnvelope, elapsedSeconds, false) * NOTE_GAIN * pulseEnvelope
         }
+        return sum
     }
 
     private fun prepareVoice(event: PlaybackTimelineEvent): ShortArray? {
+        ensureSpokenPitchPlan()
         if (config.rootDegreeCue.speaksMelodyFunction) {
             val cue = event.spokenMelodyCue ?: return null
-            val midi = event.melodyCueMidi ?: event.fullMidiNotes.firstOrNull() ?: return null
-            return phraseCache.prepareFunction(cue, midi + config.transpose, event.endBeat - event.startBeat, config.bpm)
+            val midi = spokenMelodyPitchByEventId[event.id]
+                ?: event.melodyCueMidi?.let { foldSpokenVoiceMidi(it + config.transpose) }
+                ?: event.fullMidiNotes.firstOrNull()?.let { foldSpokenVoiceMidi(it + config.transpose) }
+                ?: return null
+            return phraseCache.prepareFunction(cue, midi, event.endBeat - event.startBeat, config.bpm)
         }
         if (event.layer != PlaybackAudioLayer.CHORD || !config.rootDegreeCue.speaksRootDegree) return null
         val degree = if (config.useRelativeIonianContext) {
@@ -536,12 +665,28 @@ internal class PlaybackPcmRenderer(
         val suffix = event.spokenChordSuffix.takeIf {
             config.rootDegreeCue == PlaybackRootDegreeCue.SUNG_NUMBER_WITH_DETAILS
         }
-        val phrase = SpokenPhrase(degree, root + config.transpose - 12, suffix)
+        val spokenRoot = foldSpokenVoiceMidi(root + config.transpose + chordSpokenOctaveShift)
+        val phrase = SpokenPhrase(degree, spokenRoot, suffix)
         return phraseCache.prepare(phrase, event.endBeat - event.startBeat, config.bpm)
     }
 
     // Prepare PCM before entering the sample loop, including events after a
     // wrap when a block crosses the loop boundary.
+    /** Pre-warms voice PCM assets and stretched phrases before AudioTrack.play() starts (SR-10). */
+    fun prewarmSpokenVoices() {
+        if (!config.rootDegreeCue.usesVoice || config.bpm <= 0.0) return
+        spokenRootDegrees.prewarmForEvents(
+            timeline.events,
+            config.rootDegreeCue,
+            config.useRelativeIonianContext
+        )
+        for (event in timeline.events) {
+            if (event.speaksFor(config.rootDegreeCue)) {
+                prepareVoice(event)
+            }
+        }
+    }
+
     private fun prepareVoicesForBlock(span: Double) {
         preparedVoices.clear()
         if (!config.rootDegreeCue.usesVoice || span <= 0.0) return
@@ -565,6 +710,13 @@ internal class PlaybackPcmRenderer(
     private fun startSpokenNumber(event: PlaybackTimelineEvent, samples: ShortArray?, phase: Double? = null) {
         if (!event.speaksFor(config.rootDegreeCue)) return
         scheduleModeAnnouncement(event)
+        val previous = spokenNumber
+        if (previous != null && previous.event.id != event.id &&
+            previous.event.endBeat > beat + BEAT_EPSILON &&
+            previous.positionAt(beat) < previous.samples.size
+        ) {
+            fadingSpokenNumber = FadingSpokenNumber(previous, voiceInterruptFadeFrames, voiceInterruptFadeFrames)
+        }
         spokenNumber = null
         if (samples == null || samples.isEmpty() || config.bpm <= 0.0) return
         val samplesPerBeat = SPOKEN_ROOT_DEGREE_SAMPLE_RATE * 60.0 / config.bpm
@@ -576,18 +728,16 @@ internal class PlaybackPcmRenderer(
     private fun scheduleModeAnnouncement(event: PlaybackTimelineEvent) {
         spokenMode = null
         if (event.layer != PlaybackAudioLayer.CHORD || config.bpm <= 0.0) return
-        val chords = timeline.events.filter { it.layer == PlaybackAudioLayer.CHORD }
         val next = followingModeChord(
-            chords,
+            chordEvents,
             event,
             loops = timeline.completionKey == null,
             cue = config.rootDegreeCue,
             majorLocked = config.useRelativeIonianContext
         ) ?: return
         val name = modeAnnouncement(event.keyScale, next.keyScale, config.rootDegreeCue, majorLocked = false) ?: return
-        val clip = spokenRootDegrees.modeClip(name) ?: return
-        val tonicMidi = next.keyTonicMidi?.let { spokenKeyTonicMidi(it + config.transpose) }
-        val pitched = tonicMidi?.let { pitchShiftSpokenClip(clip, it) } ?: clip
+        val tonicMidi = next.keyTonicMidi?.let { spokenKeyTonicMidi(it + config.transpose) } ?: SPOKEN_KEY_LOW_MIDI
+        val pitched = spokenRootDegrees.modeClip(name, tonicMidi) ?: return
         val samplesPerBeat = SPOKEN_ROOT_DEGREE_SAMPLE_RATE * 60.0 / config.bpm
         val nextStart = if (next.startBeat <= event.startBeat) event.endBeat else next.startBeat
         val window = modeAnnouncementWindow(
@@ -609,23 +759,59 @@ internal class PlaybackPcmRenderer(
         else -> false
     }
 
-    private fun renderSpokenNumber(beatsPerFrame: Double): Double {
+    private fun sampleCubic(samples: ShortArray, position: Double): Double {
+        val index = position.toInt()
+        val t = position - index
+        val s0 = samples.getOrElse(index - 1) { samples[index] }.toDouble()
+        val s1 = samples[index].toDouble()
+        val s2 = samples.getOrElse(index + 1) { 0 }.toDouble()
+        val s3 = samples.getOrElse(index + 2) { 0 }.toDouble()
+        val a = -0.5 * s0 + 1.5 * s1 - 1.5 * s2 + 0.5 * s3
+        val b = s0 - 2.5 * s1 + 2.0 * s2 - 0.5 * s3
+        val c = -0.5 * s0 + 0.5 * s2
+        return ((a * t + b) * t + c) * t + s1
+    }
+
+    private fun renderSpokenNumber(beatsPerFrame: Double, silent: Boolean = false): Double {
         val voice = spokenNumber ?: return 0.0
         if (beatsPerFrame <= 0.0) return 0.0
         val framesLeft = (voice.event.endBeat - beat) / beatsPerFrame
         val position = voice.positionAt(beat)
         val index = position.toInt()
         if (framesLeft <= 0.0 || index >= voice.samples.size) return 0.0
-        val first = voice.samples[index].toInt()
-        val sample = first + ((voice.samples.getOrNull(index + 1)?.toInt() ?: 0) - first) * (position - index)
-        val fadeFrames = sampleRate * 0.005
-        val phraseFramesLeft = (voice.samples.size - position) * sampleRate / SPOKEN_ROOT_DEGREE_SAMPLE_RATE
-        val envelope = minOf(voice.renderedFrames / fadeFrames, framesLeft / fadeFrames, phraseFramesLeft / fadeFrames, 1.0)
         voice.renderedFrames++
-        return sample / Short.MAX_VALUE * envelope
+        if (silent) return 0.0
+        val sample = sampleCubic(voice.samples, position)
+        val phraseFramesLeft = (voice.samples.size - position) * spokenRateScale
+        val envelope = minOf(
+            (voice.renderedFrames - 1) * invVoiceFadeFrames,
+            framesLeft * invVoiceFadeFrames,
+            phraseFramesLeft * invVoiceFadeFrames,
+            1.0
+        ).coerceIn(0.0, 1.0)
+        return sample * INV_SHORT_MAX * envelope
     }
 
-    private fun renderSpokenMode(beatsPerFrame: Double): Double {
+    private fun renderFadingSpokenNumber(silent: Boolean = false): Double {
+        val fading = fadingSpokenNumber ?: return 0.0
+        if (fading.remainingFrames <= 0) {
+            fadingSpokenNumber = null
+            return 0.0
+        }
+        val position = fading.voice.positionAt(beat)
+        val index = position.toInt()
+        if (index < 0 || index >= fading.voice.samples.size) {
+            fadingSpokenNumber = null
+            return 0.0
+        }
+        val gain = fading.remainingFrames.toDouble() / fading.totalFrames
+        fading.remainingFrames--
+        if (fading.remainingFrames <= 0) fadingSpokenNumber = null
+        if (silent) return 0.0
+        return sampleCubic(fading.voice.samples, position) * INV_SHORT_MAX * gain
+    }
+
+    private fun renderSpokenMode(beatsPerFrame: Double, silent: Boolean = false): Double {
         val voice = spokenMode ?: return 0.0
         if (beatsPerFrame <= 0.0 || config.bpm <= 0.0 || beat < voice.startBeat || beat >= voice.endBeat) return 0.0
         val samplesPerBeat = SPOKEN_ROOT_DEGREE_SAMPLE_RATE * 60.0 / config.bpm
@@ -633,14 +819,18 @@ internal class PlaybackPcmRenderer(
         val position = (beat - voice.startBeat) * samplesPerBeat
         val index = position.toInt()
         if (index < 0 || index >= voice.samples.size) return 0.0
-        val first = voice.samples[index].toInt()
-        val sample = first + ((voice.samples.getOrNull(index + 1)?.toInt() ?: 0) - first) * (position - index)
-        val framesLeft = (voice.endBeat - beat) / beatsPerFrame
-        val fadeFrames = sampleRate * 0.005
-        val phraseFramesLeft = (voice.samples.size - position) * sampleRate / SPOKEN_ROOT_DEGREE_SAMPLE_RATE
-        val envelope = minOf(voice.renderedFrames / fadeFrames, framesLeft / fadeFrames, phraseFramesLeft / fadeFrames, 1.0)
         voice.renderedFrames++
-        return sample / Short.MAX_VALUE * envelope
+        if (silent) return 0.0
+        val sample = sampleCubic(voice.samples, position)
+        val framesLeft = (voice.endBeat - beat) / beatsPerFrame
+        val phraseFramesLeft = (voice.samples.size - position) * spokenRateScale
+        val envelope = minOf(
+            (voice.renderedFrames - 1) * invVoiceFadeFrames,
+            framesLeft * invVoiceFadeFrames,
+            phraseFramesLeft * invVoiceFadeFrames,
+            1.0
+        ).coerceIn(0.0, 1.0)
+        return sample * INV_SHORT_MAX * envelope
     }
 
     internal fun consumeSplices(): List<PlaybackSplice> {
@@ -741,8 +931,8 @@ internal class PlaybackPcmRenderer(
         }
         if (midiNotes.isEmpty()) return null
 
-        fun voices(notes: List<Int>): List<SynthVoice> = notes.map { midi ->
-            val transposed = midi + config.transpose
+        fun voices(notes: List<Int>): Array<SynthVoice> = Array(notes.size) { index ->
+            val transposed = notes[index] + config.transpose
             val frequency = 440.0 * Math.pow(2.0, (transposed - 69) / 12.0)
             SynthVoice(frequency, config.waveform, sampleRate)
         }
@@ -769,9 +959,9 @@ internal class PlaybackPcmRenderer(
                 Math.ceil((event.endBeat - event.startBeat) * pulseCount - BEAT_EPSILON)
                     .toInt().coerceAtLeast(1)
             }
-            emptyList<SynthVoice>() to List(total) { voices(midiNotes) }
+            emptyArray<SynthVoice>() to Array(total) { voices(midiNotes) }
         } else {
-            voices(midiNotes) to emptyList()
+            voices(midiNotes) to emptyArray()
         }
         return ActiveEvent(
             event = event,
@@ -835,6 +1025,7 @@ internal class PlaybackEngine(
     initialConfig: PlaybackConfig,
     private val sampleRate: Int = AppAudioOutput.sampleRate,
     private val spokenRootDegrees: SpokenRootDegreeClips = SpokenRootDegreeClips(),
+    private val mutableState: MutableStateFlow<PlaybackState> = MutableStateFlow(PlaybackState()),
     private val sinkFactory: (capacityFrames: Int) -> PlaybackAudioSink = { capacityFrames ->
         createAndroidSink(capacityFrames, sampleRate)
     }
@@ -871,6 +1062,7 @@ internal class PlaybackEngine(
 
     private class AudioWriteException(val code: Int) : Exception("AudioTrack write failed: $code")
 
+    private val sharedPhraseCache = SpokenPhraseCache(spokenRootDegrees)
     private val latestConfig = AtomicReference(initialConfig)
     private val latestTimeline = AtomicReference<PlaybackTimeline?>(null)
     private val configSignalQueued = AtomicBoolean(false)
@@ -882,8 +1074,20 @@ internal class PlaybackEngine(
     private val transportRevision = AtomicLong(0L)
     private val commands = LinkedBlockingQueue<Command>()
     private val released = AtomicBoolean(false)
-    private val mutableState = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = mutableState.asStateFlow()
+
+    @Volatile private var playheadVisible = true
+    @Volatile private var playheadIntervalNanos = VISIBLE_PLAYHEAD_INTERVAL_NANOS
+
+    /**
+     * Paces playhead-only updates to what is drawn: often enough for the on-screen
+     * timeline (which projects between samples), rarely while nothing shows it.
+     * Phase, section, completion and error changes are always published at once.
+     */
+    fun setPlayheadVisible(visible: Boolean) {
+        playheadVisible = visible
+        playheadIntervalNanos = if (visible) VISIBLE_PLAYHEAD_INTERVAL_NANOS else HIDDEN_PLAYHEAD_INTERVAL_NANOS
+    }
 
     private val worker = thread(start = true, name = "PlaybackAudio") {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -1019,6 +1223,7 @@ internal class PlaybackEngine(
         var sink: PlaybackAudioSink? = null
         var playRequested = false
         var sinkStarted = false
+        var lastPlayheadPublishNanos = 0L
         var running = true
         var targetBufferFrames = framesForMs(INITIAL_BUFFER_MS)
         val capacityFrames = framesForMs(MAX_BUFFER_MS)
@@ -1032,7 +1237,12 @@ internal class PlaybackEngine(
         var performanceId: String? = null
         val continuation = ArrayDeque<QueuedSection>()
         val clockSegments = ArrayDeque<ClockSegment>()
-        val block = ShortArray(BLOCK_FRAMES)
+        val visibleBlockFrames = (sampleRate * BLOCK_DURATION_MS / 1_000)
+            .coerceIn(MIN_BLOCK_FRAMES, MAX_VISIBLE_BLOCK_FRAMES)
+        val hiddenBlockFrames = (visibleBlockFrames * 2)
+            .coerceAtMost(targetBufferFrames / 2)
+            .coerceAtLeast(visibleBlockFrames)
+        val block = ShortArray(hiddenBlockFrames)
 
         fun resetClock() {
             totalFramesWritten = 0L
@@ -1071,26 +1281,54 @@ internal class PlaybackEngine(
             else segment.loopStart + ((segment.startBeat - segment.loopStart + advanced) % loopLength)
         }
 
-        fun publish(phase: PlaybackPhase, error: String? = null) {
+        fun publish(
+            phase: PlaybackPhase,
+            error: String? = null,
+            underrunCountOverride: Int? = null
+        ) {
             // A newer UI transport command may already have published its target beat.
             // Never let completion of an older pause/seek overwrite that position.
             if (activeTransportRevision < transportRevision.get()) return
+            val previous = mutableState.value
+            val now = System.nanoTime()
+            // Fast-path: when only the playhead can advance and no section splice is pending,
+            // skip JNI playbackHeadPosition / underrunCount calls and PlaybackState allocation.
+            if (
+                phase == PlaybackPhase.PLAYING &&
+                error == null &&
+                previous.phase == PlaybackPhase.PLAYING &&
+                previous.error == null &&
+                previous.completionKey == null &&
+                previous.transportRevision == activeTransportRevision &&
+                clockSegments.size <= 1 &&
+                previous.performanceId == (clockSegments.firstOrNull()?.performanceId ?: performanceId) &&
+                now - lastPlayheadPublishNanos < playheadIntervalNanos
+            ) {
+                return
+            }
             val beat = audibleBeat()
             // audibleBeat() dropped segments the head has passed, so the first one is
             // the section being heard. Publishing the rendered-ahead section instead
             // would pair the next section's id with the previous section's beat.
             val heardPerformanceId = clockSegments.firstOrNull()?.performanceId ?: performanceId
-            // Audio blocks are shorter than a 120 Hz frame, so each one is a new
-            // playhead sample. The display refresh rate is the frame clock.
-            mutableState.value = PlaybackState(
+            val completionKey = if (phase == PlaybackPhase.COMPLETED) timeline?.completionKey else null
+            val playheadOnly = phase == PlaybackPhase.PLAYING && error == null &&
+                previous.phase == phase && previous.error == null &&
+                previous.completionKey == completionKey &&
+                previous.transportRevision == activeTransportRevision &&
+                previous.performanceId == heardPerformanceId
+            if (playheadOnly && now - lastPlayheadPublishNanos < playheadIntervalNanos) return
+            val next = PlaybackState(
                 phase = phase,
                 beat = beat,
-                underrunCount = sink?.underrunCount ?: lastUnderrunCount,
+                underrunCount = underrunCountOverride ?: sink?.underrunCount ?: lastUnderrunCount,
                 error = error,
-                completionKey = if (phase == PlaybackPhase.COMPLETED) timeline?.completionKey else null,
+                completionKey = completionKey,
                 transportRevision = activeTransportRevision,
                 performanceId = heardPerformanceId
             )
+            lastPlayheadPublishNanos = now
+            mutableState.value = next
         }
 
         fun closeSink() {
@@ -1202,10 +1440,11 @@ internal class PlaybackEngine(
 
         fun prime(activeRenderer: PlaybackPcmRenderer): Boolean {
             publish(PlaybackPhase.BUFFERING)
+            activeRenderer.prewarmSpokenVoices()
             val primeStartBeat = activeRenderer.currentBeat
             var primed = 0
             while (primed < targetBufferFrames) {
-                val count = minOf(BLOCK_FRAMES, targetBufferFrames - primed)
+                val count = minOf(visibleBlockFrames, targetBufferFrames - primed)
                 renderAndWrite(activeRenderer, count)
                 primed += count
             }
@@ -1248,7 +1487,8 @@ internal class PlaybackEngine(
                         command.timeline,
                         latestConfig.get(),
                         sampleRate,
-                        spokenRootDegrees
+                        spokenRootDegrees,
+                        sharedPhraseCache
                     ).also { created -> created.continuation = continuation }
                     playRequested = command.continuePlaying
                     deadObjectRecoveries = 0
@@ -1380,7 +1620,8 @@ internal class PlaybackEngine(
                         }
                         continue
                     }
-                    renderAndWrite(activeRenderer, BLOCK_FRAMES)
+                    val renderCount = if (playheadVisible) visibleBlockFrames else hiddenBlockFrames
+                    renderAndWrite(activeRenderer, renderCount)
                     deadObjectRecoveries = 0
 
                     val underruns = sink?.underrunCount ?: lastUnderrunCount
@@ -1396,7 +1637,7 @@ internal class PlaybackEngine(
                         Log.w(TAG, "Playback audio underrun; growing buffer to $targetBufferFrames frames")
                     }
                     lastUnderrunCount = underruns
-                    publish(PlaybackPhase.PLAYING)
+                    publish(PlaybackPhase.PLAYING, underrunCountOverride = underruns)
                 } catch (writeError: AudioWriteException) {
                     val canRecover = writeError.code == AudioTrack.ERROR_DEAD_OBJECT && deadObjectRecoveries < 1
                     val restartBeat = reanchorBeat(audibleBeat())
@@ -1427,16 +1668,23 @@ internal class PlaybackEngine(
     }
 
     private fun framesForMs(milliseconds: Int): Int =
-        (sampleRate.toLong() * milliseconds / 1_000L).toInt().coerceAtLeast(BLOCK_FRAMES)
+        (sampleRate.toLong() * milliseconds / 1_000L).toInt().coerceAtLeast(MIN_BLOCK_FRAMES)
 
     companion object {
         private const val TAG = "PlaybackEngine"
-        private const val BLOCK_FRAMES = 256
+        private const val MIN_BLOCK_FRAMES = 256
+        private const val MAX_VISIBLE_BLOCK_FRAMES = 1024
+        /** ~21 ms per render block (~47 wakeups/sec at 48 kHz vs 187.5/sec at 256 frames). */
+        private const val BLOCK_DURATION_MS = 21
         private const val INITIAL_BUFFER_MS = 80
         private const val BUFFER_GROWTH_MS = 40
         private const val MAX_BUFFER_MS = 200
         private const val MAX_CLOCK_SEGMENTS = 512
         private const val MAX_STALLED_WRITES = 3
+        /** About 60 samples a second; the timeline projects smoothly between them. */
+        private const val VISIBLE_PLAYHEAD_INTERVAL_NANOS = 16_000_000L
+        /** About 4 a second while hidden; nothing draws the playhead then. */
+        private const val HIDDEN_PLAYHEAD_INTERVAL_NANOS = 250_000_000L
         private const val RELEASE_JOIN_MS = 1_000L
 
         private fun createAndroidSink(capacityFrames: Int, sampleRate: Int): PlaybackAudioSink {
@@ -1480,15 +1728,13 @@ internal fun buildPlaybackTimeline(
 ): PlaybackTimeline {
     var nextId = 1L
     val relativeMajorKey = songIonianKey ?: relativeIonianKey(section.getKeys().keyAtBeat(1.0))
-    val sungMelodyMidis = foldMelodyIntoSingingRange(melody.map { note ->
-        if (note.isRest || note.duration <= 0.0) null
-        else MusicTheory.getMidiNote(note.sd, note.octave, section.getKeyAtBeat(note.beat)).takeIf { it > 0 }
-    })
     val events = buildList {
-        melody.forEachIndexed { index, note ->
+        melody.forEach { note ->
             val noteEnd = note.beat + note.duration
-            val midi = sungMelodyMidis[index]
-            if (!note.isRest && note.duration > 0.0 && noteEnd > 1.0 && midi != null) {
+            if (!note.isRest && note.duration > 0.0 && noteEnd > 1.0) {
+                val key = section.getKeyAtBeat(note.beat)
+                val midi = MusicTheory.getMidiNote(note.sd, note.octave, key)
+                if (midi > 0) {
                     add(
                         PlaybackTimelineEvent(
                             id = nextId++,
@@ -1498,6 +1744,7 @@ internal fun buildPlaybackTimeline(
                             fullMidiNotes = intArrayOf(midi)
                         )
                     )
+                }
             }
         }
         section.chords.forEach { chord ->

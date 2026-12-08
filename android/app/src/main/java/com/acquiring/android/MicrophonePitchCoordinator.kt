@@ -1,8 +1,15 @@
 package com.acquiring.android
 
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+internal val NO_SIGNAL_PITCH_FLOW: StateFlow<MicrophonePitchTracker.PitchResult> =
+    MutableStateFlow<MicrophonePitchTracker.PitchResult>(MicrophonePitchTracker.PitchResult.NoSignal).asStateFlow()
 
 internal enum class MicrophonePitchOwner {
     PLAYBACK_PERSISTENT,
@@ -91,9 +98,10 @@ internal class MicrophonePitchCoordinator(
     private inner class OwnedPitchSource(
         private val requestedOwner: MicrophonePitchOwner
     ) : ExclusivePitchSource {
-        override val pitchFlow = delegate.pitchFlow
         override val ownsMicrophone: StateFlow<Boolean> =
             ownership.getValue(requestedOwner).asStateFlow()
+        override val pitchFlow: StateFlow<MicrophonePitchTracker.PitchResult> =
+            OwnedPitchFlow(delegate.pitchFlow, ownsMicrophone)
 
         override fun claim(trackingMode: PitchTrackingMode) =
             this@MicrophonePitchCoordinator.claim(requestedOwner, trackingMode)
@@ -107,5 +115,25 @@ internal class MicrophonePitchCoordinator(
         override fun stop() = this@MicrophonePitchCoordinator.stop(requestedOwner)
 
         override fun release() = stop()
+    }
+
+    private class OwnedPitchFlow(
+        private val delegate: StateFlow<MicrophonePitchTracker.PitchResult>,
+        private val owns: StateFlow<Boolean>
+    ) : StateFlow<MicrophonePitchTracker.PitchResult> {
+        override val value: MicrophonePitchTracker.PitchResult
+            get() = if (owns.value) delegate.value else MicrophonePitchTracker.PitchResult.NoSignal
+
+        override val replayCache: List<MicrophonePitchTracker.PitchResult>
+            get() = listOf(value)
+
+        override suspend fun collect(
+            collector: FlowCollector<MicrophonePitchTracker.PitchResult>
+        ): Nothing {
+            combine(delegate, owns) { pitch, owned ->
+                if (owned) pitch else MicrophonePitchTracker.PitchResult.NoSignal
+            }.distinctUntilChanged().collect(collector)
+            awaitCancellation()
+        }
     }
 }

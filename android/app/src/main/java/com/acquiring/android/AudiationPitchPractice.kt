@@ -189,7 +189,14 @@ fun AudiationPitchPracticeContainer(
     DisposableEffect(lifecycleOwner, pitchSource) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> pitchSource.stop()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    pitchSource.stop()
+                    // Leaving Calibrating active after stopping the mic would spin the
+                    // 30 ms calibration countdown loop forever while backgrounded.
+                    if (state is AudiationState.Calibrating) {
+                        state = AudiationState.Idle
+                    }
+                }
                 // Coming back to a target that is still selected should start listening
                 // again — otherwise the gauge stays visible but permanently dead.
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {

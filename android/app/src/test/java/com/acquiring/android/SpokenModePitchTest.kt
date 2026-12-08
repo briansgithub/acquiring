@@ -2,24 +2,19 @@ package com.acquiring.android
 
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
 import org.junit.Test
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.sin
 
 class SpokenModePitchTest {
     @Test
-    fun modePhraseShiftsOntoTheRequestedTonic() {
-        val sourceHz = 220.0
-        val source = sine(sourceHz)
-        val measured = estimateSpeechPitchHz(source)
-        assertTrue(measured != null && abs(measured - sourceHz) < 8.0)
+    fun modeClipSelectsPrepitchedTakeForTheRequestedTonic() {
+        val bank = List(SPOKEN_KEY_PITCH_COUNT) { index -> ShortArray(2_400) { (index + 1).toShort() } }
+        val clips = SpokenRootDegreeClips(modes = mapOf("dorian" to bank))
 
-        val tonic = 69 // A4, 440 Hz
-        val shifted = pitchShiftSpokenClip(source, tonic)
-        val shiftedHz = estimateSpeechPitchHz(shifted)
-        assertTrue(shiftedHz != null && abs(shiftedHz - 440.0) < 25.0)
+        assertSame(bank[0], clips.modeClip("dorian", 60)) // C4 -> C3 (index 0)
+        assertSame(bank[2], clips.modeClip("dorian", 62)) // D4 -> D3 (index 2)
+        assertSame(bank[11], clips.modeClip("dorian", 47)) // B2 -> B3 (index 11)
+        assertSame(bank[7], clips.modeClip("dorian", 31)) // G1 -> G3 (index 7)
     }
 
     @Test
@@ -87,11 +82,4 @@ class SpokenModePitchTest {
         fullMidiNotes = intArrayOf(60),
         keyScale = scale
     )
-
-    private fun sine(hz: Double): ShortArray {
-        val rate = SPOKEN_ROOT_DEGREE_SAMPLE_RATE
-        return ShortArray(rate / 2) { index ->
-            (sin(2.0 * PI * hz * index / rate) * 16_000).toInt().toShort()
-        }
-    }
 }

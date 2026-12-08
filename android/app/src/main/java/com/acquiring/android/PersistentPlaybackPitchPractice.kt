@@ -103,8 +103,27 @@ internal fun buildMelodyTimelinePitchRuns(
 internal fun melodyTimelinePitchRunAtBeat(
     runs: List<MelodyTimelinePitchRun>,
     beat: Double
-): MelodyTimelinePitchRun? = runs.lastOrNull { run ->
-    beat >= run.beat && beat < run.endBeat
+): MelodyTimelinePitchRun? {
+    if (runs.isEmpty()) return null
+    // Runs are ordered by start beat; binary search for the last run with run.beat <= beat.
+    var low = 0
+    var high = runs.lastIndex
+    var upper = -1
+    while (low <= high) {
+        val mid = (low + high).ushr(1)
+        if (runs[mid].beat <= beat) {
+            upper = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    for (i in upper downTo 0) {
+        val run = runs[i]
+        if (beat < run.endBeat) return run
+        if (run.beat + 16.0 < beat) break
+    }
+    return null
 }
 
 internal data class MelodyTimelinePitchScore(

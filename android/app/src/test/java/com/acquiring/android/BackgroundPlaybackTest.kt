@@ -11,6 +11,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,6 +40,37 @@ class BackgroundPlaybackTest {
         for (phase in listOf(PlaybackPhase.PAUSED, PlaybackPhase.STOPPED, PlaybackPhase.COMPLETED, PlaybackPhase.ERROR)) {
             assertEquals(MediaServiceMode.PAUSED, mode(true, true, phase))
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun notificationSnapshotsIgnorePlayheadOnlyUpdates() = runTest {
+        val state = MutableStateFlow(PlaybackState(phase = PlaybackPhase.PLAYING))
+        val enabled = MutableStateFlow(true)
+        val attached = MutableStateFlow(true)
+        val now = MutableStateFlow(PlaybackNowPlaying("Song", "Verse"))
+        val seen = mutableListOf<MediaServiceSnapshot>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            mediaServiceSnapshots(state, enabled, attached, now).collect { seen += it }
+        }
+
+        // The engine publishes a new beat after every audio block.
+        repeat(500) { block -> state.value = state.value.copy(beat = 1.0 + block * 0.01) }
+        assertEquals(1, seen.size)
+        assertEquals(MediaServiceMode.PLAYING, seen.last().mode)
+
+        state.value = state.value.copy(phase = PlaybackPhase.PAUSED)
+        repeat(50) { block -> state.value = state.value.copy(beat = 2.0 + block * 0.01) }
+        assertEquals(2, seen.size)
+        assertEquals(MediaServiceMode.PAUSED, seen.last().mode)
+
+        now.value = PlaybackNowPlaying("Song", "Chorus")
+        assertEquals(3, seen.size)
+        assertEquals("Chorus", seen.last().nowPlaying.subtitle)
+
+        enabled.value = false
+        assertEquals(MediaServiceMode.STOPPED, seen.last().mode)
+        assertEquals(4, seen.size)
+        job.cancel()
     }
 
     @Test fun backgroundSwitchPersistsAndDefaultsOff() {

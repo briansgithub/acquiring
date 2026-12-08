@@ -101,7 +101,6 @@ class PlaybackTransportSelectorsUiTest {
             clickDescription("Play")
             waitForAdvancingPlayback()
             var locked = false
-            val maximum = PlaybackFrameRate.maximumRefreshRate(activity.window.decorView.display)
             repeat(3) {
                 composeTestRule.runOnUiThread {
                     activity.window.attributes = activity.window.attributes.apply {
@@ -118,7 +117,7 @@ class PlaybackTransportSelectorsUiTest {
                     val params = activity.window.attributes
                     node?.config?.getOrNull(SemanticsProperties.StateDescription) ==
                         (if (locked) "On" else "Off") &&
-                        params.preferredRefreshRate == maximum &&
+                        params.preferredRefreshRate == 0f &&
                         params.preferredDisplayModeId == 0
                 }
                 waitForAdvancingPlayback()
@@ -129,7 +128,7 @@ class PlaybackTransportSelectorsUiTest {
             clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)
             clickTag("PlaybackSection-chorus")
             waitForAdvancingPlayback()
-            assertEquals(maximum, activity.window.attributes.preferredRefreshRate, 0f)
+            assertEquals(0f, activity.window.attributes.preferredRefreshRate, 0f)
             assertEquals(0, activity.window.attributes.preferredDisplayModeId)
 
             composeTestRule.runOnUiThread {
@@ -141,7 +140,7 @@ class PlaybackTransportSelectorsUiTest {
             }
             composeTestRule.runOnUiThread { showingPlayback = true }
             waitForPlayback()
-            assertEquals(maximum, activity.window.attributes.preferredRefreshRate, 0f)
+            assertEquals(0f, activity.window.attributes.preferredRefreshRate, 0f)
             assertEquals(0, activity.window.attributes.preferredDisplayModeId)
         } finally {
             composeTestRule.runOnUiThread { PlaybackController.pause() }
@@ -197,16 +196,13 @@ class PlaybackTransportSelectorsUiTest {
             useUnmergedTree = true
         ).fetchSemanticsNodes().single().config
 
-        clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
         assertTrue(composeTestRule.onAllNodesWithTag(cueTag(PlaybackRootDegreeCue.OFF)).fetchSemanticsNodes().isEmpty())
-        clickText("Full Chords")
         clickTag(PLAYBACK_VOICE_BUTTON_TEST_TAG)
         assertTrue(cueSelected(PlaybackRootDegreeCue.OFF))
         val slider = composeTestRule.onNodeWithTag(PLAYBACK_VOICE_VOLUME_TEST_TAG, useUnmergedTree = true)
         slider.performSemanticsAction(SemanticsActions.SetProgress) { setProgress -> setProgress(0.25f) }
         clickTag(cueTag(PlaybackRootDegreeCue.ROOT_PULSES))
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Root Only")
 
         clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)
         clickTag("PlaybackSection-chorus")
@@ -215,7 +211,6 @@ class PlaybackTransportSelectorsUiTest {
         assertEquals(0.25f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
         clickTag(cueTag(PlaybackRootDegreeCue.ROOT_PULSES))
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Full Chords")
         val disabledDial = arpeggioDial("Arpeggiate\n(cycles per beat): Off")
         assertEquals(DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX.toFloat(),
             disabledDial[SemanticsProperties.ProgressBarRangeInfo].current)
@@ -336,7 +331,6 @@ class PlaybackTransportSelectorsUiTest {
         waitForAdvancingPlayback()
 
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Root Only")
         waitForAdvancingPlayback()
 
         clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)

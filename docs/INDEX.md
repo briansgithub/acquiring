@@ -4,6 +4,7 @@
 
 | Document | Use it when… |
 | --- | --- |
+| [Strict engineering requirements](./STRICT_REQUIREMENTS.md) | **Before changing playback, audio, voice cues, chord/melody interpretation, or playback UI** — non-negotiable invariants (`SR-01`–`SR-15`) and their guarding tests. |
 | [Product architecture](./architecture.md) | You need the web, Android, iOS, contract, data, or release boundaries. |
 | [iOS porting plan](./porting-plan.md) | You are implementing the Swift/SwiftUI application; this is the sole active execution order and review contract. |
 | [iOS beta-release policy](./ios-beta-releases.md) | You are preparing or publishing an iOS TestFlight beta build or its What to Test notes. |

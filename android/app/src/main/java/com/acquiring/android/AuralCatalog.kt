@@ -9,13 +9,25 @@ import java.util.BitSet
 import java.util.PriorityQueue
 import java.util.zip.GZIPInputStream
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.*
 import kotlin.math.log2
 
-@Serializable data class AuralPatternTarget(val id: String, val view: String, val tokens: List<String>, val labels: List<String>, val start: Int, val end: Int, val snapshotId: String)
-internal fun AuralPatternTarget.sourceMode(): String? = runCatching {
-    Json.parseToJsonElement(tokens.first()).jsonObject["mode"]?.jsonPrimitive?.content
-}.getOrNull()
+@Serializable data class AuralPatternTarget(val id: String, val view: String, val tokens: List<String>, val labels: List<String>, val start: Int, val end: Int, val snapshotId: String) {
+    @Transient private var sourceModeComputed = false
+    @Transient private var cachedSourceMode: String? = null
+
+    internal fun cachedOrParseSourceMode(): String? {
+        if (!sourceModeComputed) {
+            cachedSourceMode = runCatching {
+                Json.parseToJsonElement(tokens.first()).jsonObject["mode"]?.jsonPrimitive?.content
+            }.getOrNull()
+            sourceModeComputed = true
+        }
+        return cachedSourceMode
+    }
+}
+internal fun AuralPatternTarget.sourceMode(): String? = cachedOrParseSourceMode()
 internal data class AuralCatalogRow(val target: AuralPatternTarget, val songs: Int, val occurrences: Int, val sections: Int, val effective: Int, val score: Double,
     val globalSongs: Int = songs, val globalOccurrences: Int = occurrences) {
     val length get() = target.tokens.size
@@ -58,7 +70,9 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
     private val songByRun: Array<String>
     private val sectionByRun: Array<String>
     private val validSongIds: Set<String>
-    private val runs = linkedMapOf<Int, AuralCatalogRun>()
+    private val runs = object : LinkedHashMap<Int, AuralCatalogRun>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, AuralCatalogRun>?): Boolean = size > 256
+    }
     private val chordVariantCache = mutableMapOf<String, List<AuralChordVariant>>()
     private var rootLabelsByToken: Map<String, String>? = null
     private var eligibleRanksCache: Pair<Int, AuralRankEligibility>? = null
@@ -92,13 +106,16 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
             }
             val names = mutableListOf<String>()
             val sectionNames = mutableListOf<String>()
+            // Local deduplication avoids polluting ART's global String.intern() table.
+            val stringPool = HashMap<String, String>(16_384)
+            fun dedup(value: String): String = stringPool.getOrPut(value) { value }
             // Keep each result inside a CursorWindow. Large Android cursors otherwise repeatedly
             // restart their query and skip every preceding row when filling the next window.
             var moreRuns = true
             while (moreRuns) {
                 var count = 0
                 db.rawQuery("SELECT id,song_id,section_id FROM catalog_run WHERE id>=? ORDER BY id LIMIT 2048", arrayOf(names.size.toString())).use {
-                    while (it.moveToNext()) { check(it.getInt(0) == names.size); names += it.getString(1).intern(); sectionNames += it.getString(2).intern(); count++ }
+                    while (it.moveToNext()) { check(it.getInt(0) == names.size); names += dedup(it.getString(1)); sectionNames += dedup(it.getString(2)); count++ }
                 }
                 moreRuns = count == 2048
             }
@@ -124,7 +141,16 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
         check(c.moveToFirst())
         AuralCatalogRun(id, c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4),
             json.decodeFromString<List<String>>(unpack(c.getBlob(5))), json.decodeFromString<List<AuralCatalogPosition>>(unpack(c.getBlob(6))), json.decodeFromString<KeyInfo>(c.getString(7)), json.decodeFromString<KeyInfo>(c.getString(8)))
-    }.also { if (runs.size >= 64) runs.remove(runs.keys.first()); runs[id] = it }
+    }.also { runs[id] = it }
+
+    /** Drops derived/recomputable caches under memory pressure without closing the DB reader. */
+    @Synchronized fun trimCaches() {
+        runs.clear()
+        matchingBucketCache.clear()
+        chordVariantCache.clear()
+        eligibleRanksCache = null
+        groupRanges = null
+    }
     fun target(start: Int, end: Int, length: Int): AuralPatternTarget {
         val run = run(suffix[start * 2]); val offset = suffix[start * 2 + 1]
         val tokens = run.tokens.subList(offset, offset + length)
@@ -186,10 +212,15 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
     @Synchronized private fun eligibleRankBits(percent: Int): AuralRankEligibility {
         require(percent in 0..100)
         eligibleRanksCache?.takeIf { it.first == percent }?.let { return it.second }
+        // Decide once per run; the suffix array has far more ranks than there are runs,
+        // so looking songs up by name for every rank dominated app start-up.
+        val runEligible = BooleanArray(songByRun.size) { run ->
+            val song = songByRun[run]
+            song in validSongIds && auralMeetsMinimumPopularity(popularity[song]?.score, percent)
+        }
         val eligible = BitSet(suffix.size / 2)
         for (rank in 0 until suffix.size / 2) {
-            val song = songByRun[suffix[rank * 2]]
-            if (song in validSongIds && auralMeetsMinimumPopularity(popularity[song]?.score,percent)) eligible.set(rank)
+            if (runEligible[suffix[rank * 2]]) eligible.set(rank)
         }
         return AuralRankEligibility(eligible).also { eligibleRanksCache = percent to it }
     }
@@ -351,21 +382,28 @@ internal class AuralCatalog(private val file: File) : AutoCloseable {
         private val minimum=minLength; private val maximum=maxLength
         private val startGroup = startGroup
         private val eligibleRanks = minimumPopularityPercent?.let { eligibleRankBits(it) }
-        private fun key(e: Entry): List<Int> {
-            val songs = e.row?.globalSongs ?: e.songs
-            val occurrences = e.row?.globalOccurrences ?: e.end - e.start + 1
-            val length = e.row?.length ?: if (sortOrder == "shortest") e.low else e.high
+        private fun compareEntryPriority(a: Entry, b: Entry): Int {
+            if (sortOrder == "recommended") return b.bound.compareTo(a.bound)
+            val aSongs = a.row?.globalSongs ?: a.songs
+            val bSongs = b.row?.globalSongs ?: b.songs
+            val aOcc = a.row?.globalOccurrences ?: (a.end - a.start + 1)
+            val bOcc = b.row?.globalOccurrences ?: (b.end - b.start + 1)
+            val aLen = a.row?.length ?: if (sortOrder == "shortest") a.low else a.high
+            val bLen = b.row?.length ?: if (sortOrder == "shortest") b.low else b.high
             return when (sortOrder) {
-                "longest" -> listOf(length,songs,occurrences)
-                "shortest" -> listOf(-length,songs,occurrences)
-                else -> listOf(songs,occurrences,length)
+                "longest" -> bLen.compareTo(aLen).takeIf { it != 0 }
+                    ?: bSongs.compareTo(aSongs).takeIf { it != 0 }
+                    ?: bOcc.compareTo(aOcc)
+                "shortest" -> aLen.compareTo(bLen).takeIf { it != 0 }
+                    ?: bSongs.compareTo(aSongs).takeIf { it != 0 }
+                    ?: bOcc.compareTo(aOcc)
+                else -> bSongs.compareTo(aSongs).takeIf { it != 0 }
+                    ?: bOcc.compareTo(aOcc).takeIf { it != 0 }
+                    ?: bLen.compareTo(aLen)
             }
         }
         private fun order(a: Entry, b: Entry): Int {
-            val priority = if (sortOrder == "recommended") b.bound.compareTo(a.bound)
-                else key(a).zip(key(b)).firstNotNullOfOrNull { (left,right) ->
-                    right.compareTo(left).takeIf { it != 0 }
-                } ?: 0
+            val priority = compareEntryPriority(a, b)
             if (priority != 0) return priority
             if (a.row == null || b.row == null) return (if (a.row == null) 0 else 1) - (if (b.row == null) 0 else 1)
             return rowOrder(sortOrder).compare(a.row,b.row)

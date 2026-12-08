@@ -1,6 +1,7 @@
 package com.acquiring.android
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.*
 
 @Serializable
@@ -93,10 +94,14 @@ data class ExtractedSection(
     val safeSongInfo: String
         get() = songInfo ?: ""
 
+    @Transient
+    private var cachedKeys: List<KeyInfoWithBeat>? = null
+
     fun getKeys(): List<KeyInfoWithBeat> {
+        cachedKeys?.let { return it }
         val keysArray = metadata?.get("keys") as? JsonArray
-        if (keysArray != null && keysArray.isNotEmpty()) {
-            val list = mutableListOf<KeyInfoWithBeat>()
+        val parsed = if (keysArray != null && keysArray.isNotEmpty()) {
+            val list = ArrayList<KeyInfoWithBeat>(keysArray.size)
             for (element in keysArray) {
                 val obj = element as? JsonObject ?: continue
                 val tonic = (obj["tonic"] as? JsonPrimitive)?.content ?: "C"
@@ -105,10 +110,15 @@ data class ExtractedSection(
                 list.add(KeyInfoWithBeat(KeyInfo(tonic, scale), beat))
             }
             if (list.isNotEmpty()) {
-                return list.sortedBy { it.beat }
+                list.sortedBy { it.beat }
+            } else {
+                listOf(KeyInfoWithBeat(KeyInfo("C", "major"), 1.0))
             }
+        } else {
+            listOf(KeyInfoWithBeat(KeyInfo("C", "major"), 1.0))
         }
-        return listOf(KeyInfoWithBeat(KeyInfo("C", "major"), 1.0))
+        cachedKeys = parsed
+        return parsed
     }
 
     fun getKeyAtBeat(beat: Double): KeyInfo {

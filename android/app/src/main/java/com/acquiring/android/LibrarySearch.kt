@@ -20,7 +20,12 @@ internal fun libraryQueryExitsResults(query: String, resultsShown: Boolean): Boo
 /** iOS `catalog_search_key`: case/diacritic fold, then alphanumerics only. */
 internal fun catalogSearchKey(value: String?): String {
     if (value.isNullOrEmpty()) return ""
-    val stripped = COMBINING_MARKS.replace(Normalizer.normalize(value, Normalizer.Form.NFD), "")
+    // ASCII has nothing to decompose or strip; most catalog names take this path.
+    val stripped = if (isAscii(value)) {
+        value
+    } else {
+        COMBINING_MARKS.replace(Normalizer.normalize(value, Normalizer.Form.NFD), "")
+    }
     return buildString(stripped.length) {
         for (character in stripped) {
             if (character.isLetterOrDigit()) append(character)
@@ -37,11 +42,14 @@ internal class CatalogSearchIndex {
     private var entries: List<Entry> = emptyList()
 
     fun replaceAll(rows: List<SongBrowseRow>) {
-        entries = rows.sortedWith(SONG_ORDER).map(::Entry)
+        // Lowercase each row once, not on every comparison of the sort.
+        entries = rows.map(::SongSortKey).sortedWith(SONG_SORT_KEY_ORDER).map { Entry(it.row) }
         isLoaded = true
     }
 
+    /** Adds a song to a built index. Before the first build, that build includes it. */
     fun upsert(row: SongBrowseRow) {
+        if (!isLoaded) return
         val next = Entry(row)
         entries = (entries.filterNot { it.row.slug == row.slug } + next)
             .sortedWith(Comparator { left, right -> SONG_ORDER.compare(left.row, right.row) })
@@ -118,6 +126,28 @@ private val SONG_ORDER = compareBy<SongBrowseRow>(
     { it.artist?.lowercase(POSIX) ?: "" },
     { it.slug.lowercase(POSIX) }
 )
+
+private class SongSortKey(val row: SongBrowseRow) {
+    val blankTitle = row.title.isNullOrBlank()
+    val title = row.title?.lowercase(POSIX) ?: ""
+    val artist = row.artist?.lowercase(POSIX) ?: ""
+    val slug = row.slug.lowercase(POSIX)
+}
+
+/** [SONG_ORDER] over precomputed keys. */
+private val SONG_SORT_KEY_ORDER = Comparator<SongSortKey> { left, right ->
+    when {
+        left.blankTitle != right.blankTitle -> left.blankTitle.compareTo(right.blankTitle)
+        left.title != right.title -> left.title.compareTo(right.title)
+        left.artist != right.artist -> left.artist.compareTo(right.artist)
+        else -> left.slug.compareTo(right.slug)
+    }
+}
+
+internal fun isAscii(value: String): Boolean {
+    for (character in value) if (character.code >= 0x80) return false
+    return true
+}
 
 private fun hyphenSpace(value: String): String = value.replace('-', ' ')
 

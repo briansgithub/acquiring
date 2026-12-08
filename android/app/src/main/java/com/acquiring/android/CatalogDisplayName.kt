@@ -36,28 +36,62 @@ object CatalogDisplayName {
         if (value == null) return null
         val text = clean(value)
         if (text.isEmpty()) return null
-        if (!legacySlug.matches(text)) return text
+        if (!couldBeLegacySlug(text) || !legacySlug.matches(text)) return text
         return slugSeparators.replace(text, " ").split(' ').joinToString(" ") { word ->
             word.replaceFirstChar { ch -> ch.titlecase(posix) }
         }
     }
 
     fun clean(value: String): String {
-        val decoded = Normalizer.normalize(decodeEntities(value), Normalizer.Form.NFC)
-        val mapped = buildString {
-            decoded.codePoints().forEach { code ->
-                val scalar = String(intArrayOf(code), 0, 1)
-                when {
-                    Character.isWhitespace(code) || Character.isSpaceChar(code) -> append(' ')
-                    code < 0x20 || code in 0x7f..0x9f -> Unit
-                    else -> append(scalar)
-                }
+        val entitiesDecoded = decodeEntities(value)
+        // ASCII is already in NFC.
+        val decoded = if (isAscii(entitiesDecoded)) {
+            entitiesDecoded
+        } else {
+            Normalizer.normalize(entitiesDecoded, Normalizer.Form.NFC)
+        }
+        // Runs once per name for the whole catalog at start-up, so no per-character strings.
+        val mapped = StringBuilder(decoded.length)
+        var index = 0
+        while (index < decoded.length) {
+            val code = decoded.codePointAt(index)
+            index += Character.charCount(code)
+            when {
+                Character.isWhitespace(code) || Character.isSpaceChar(code) -> mapped.append(' ')
+                code < 0x20 || code in 0x7f..0x9f -> Unit
+                else -> mapped.appendCodePoint(code)
             }
         }
-        return mapped.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        // Every whitespace character is a space by now: collapse runs and trim.
+        val collapsed = StringBuilder(mapped.length)
+        var pendingSpace = false
+        for (character in mapped) {
+            if (character == ' ') {
+                pendingSpace = collapsed.isNotEmpty()
+            } else {
+                if (pendingSpace) collapsed.append(' ')
+                pendingSpace = false
+                collapsed.append(character)
+            }
+        }
+        return collapsed.toString()
+    }
+
+    /** Cheap test that rules out most names before running [legacySlug]. */
+    private fun couldBeLegacySlug(text: String): Boolean {
+        var separator = false
+        for (character in text) {
+            when (character) {
+                in 'a'..'z', in '0'..'9' -> Unit
+                '-', '_' -> separator = true
+                else -> return false
+            }
+        }
+        return separator
     }
 
     private fun decodeEntities(value: String): String {
+        if (value.indexOf('&') < 0) return value
         var text = value
         repeat(2) {
             val matches = entityPattern.findAll(text).toList()

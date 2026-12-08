@@ -28,11 +28,9 @@ private const val BACKGROUND_PREFS = "playback_background_v1"
 private const val BACKGROUND_KEY = "enabled"
 
 internal object PlaybackController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
 
     private var engine: PlaybackEngine? = null
-    private var mirror: Job? = null
     private var audioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var holdsFocus = false
@@ -42,6 +40,7 @@ internal object PlaybackController {
     private var loadedTimelineIdentity: String? = null
     private var initialized = false
     private var spokenRootDegrees = SpokenRootDegreeClips()
+    @Volatile private var playheadVisible = true
 
     private val mutableState = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = mutableState.asStateFlow()
@@ -145,6 +144,14 @@ internal object PlaybackController {
         }
     }
 
+    /** Whether a screen is drawing the playhead; paces playhead-only updates. */
+    fun setPlayheadVisible(visible: Boolean) {
+        synchronized(lock) {
+            playheadVisible = visible
+            engine?.setPlayheadVisible(visible)
+        }
+    }
+
     fun attachPlayback(owner: Any) {
         synchronized(lock) { activePlaybackOwner = owner }
         mutableOwnerAttached.value = true
@@ -173,11 +180,13 @@ internal object PlaybackController {
             if (existing != null) {
                 existing
             } else {
-                val created = PlaybackEngine(newConfig, spokenRootDegrees = spokenRootDegrees)
+                val created = PlaybackEngine(
+                    newConfig,
+                    spokenRootDegrees = spokenRootDegrees,
+                    mutableState = mutableState
+                )
                 engine = created
-                mirror = scope.launch {
-                    created.state.collect { mutableState.value = it }
-                }
+                created.setPlayheadVisible(playheadVisible)
                 created
             }
         }
@@ -253,6 +262,14 @@ internal object PlaybackController {
         AudioDiagnostics.record("playback.reset")
         engine?.reset()
         abandonFocus()
+    }
+
+    /** Releases cached voice PCM banks when memory is tight and playback is idle. */
+    fun trimVoiceCaches() {
+        synchronized(lock) {
+            if (engine?.isPlaybackRequested == true) return
+            spokenRootDegrees.clearCaches()
+        }
     }
 
     private fun pauseAndClearResume(abandonAudioFocus: Boolean) {

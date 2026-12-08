@@ -26,23 +26,50 @@ internal fun auralModeLabel(mode: String) = when (mode) {
 internal data class AuralStartGroup(val id: String, val label: String, val degree: Int,
     val accidental: String, val major: Boolean, val seventh: Boolean, val quality: String = "major", val seventhQuality: String = "none")
 
+private val AURAL_LEADING_ACCIDENTALS_REGEX = Regex("^[b#]+")
+private val AURAL_START_GROUP_REGEX = Regex("^([♭♯]*)([ivIV]+)([^/(]*)")
+private val AURAL_ADD_SUS_REGEX = Regex("(?:add|sus)\\d+")
+private val AURAL_SEVENTH_DIGITS_REGEX = Regex("(?:7|9|11|13|65|43|42)")
+
+private fun qualitySortRank(quality: String): Int = when (quality) {
+    "major" -> 0
+    "minor" -> 1
+    "diminished" -> 2
+    "halfDiminished" -> 3
+    "augmented" -> 4
+    else -> -1
+}
+
+private fun seventhQualitySortRank(seventhQuality: String): Int = when (seventhQuality) {
+    "none" -> 0
+    "minor" -> 1
+    "major" -> 2
+    "diminished" -> 3
+    else -> -1
+}
+
 internal val auralStartGroupOrder = compareBy<AuralStartGroup> { it.degree }
     .thenBy { it.accidental.count { c -> c == '♯' } - it.accidental.count { c -> c == '♭' } }
-    .thenBy { listOf("major", "minor", "diminished", "halfDiminished", "augmented").indexOf(it.quality) }
-    .thenBy { listOf("none", "minor", "major", "diminished").indexOf(it.seventhQuality) }
+    .thenBy { qualitySortRank(it.quality) }
+    .thenBy { seventhQualitySortRank(it.seventhQuality) }
     .thenBy { it.id }
 
 /** Groups by accidental, degree, numeral case, chord quality, and seventh quality. */
 internal fun auralStartGroup(label: String): AuralStartGroup? {
-    val normalized = label.trim().replace(Regex("^[b#]+")) { it.value.replace('b', '♭').replace('#', '♯') }
-    val match = Regex("^([♭♯]*)([ivIV]+)([^/(]*)").find(normalized) ?: return null
+    val trimmed = label.trim()
+    val normalized = if (trimmed.isNotEmpty() && (trimmed[0] == 'b' || trimmed[0] == '#')) {
+        trimmed.replace(AURAL_LEADING_ACCIDENTALS_REGEX) { it.value.replace('b', '♭').replace('#', '♯') }
+    } else {
+        trimmed
+    }
+    val match = AURAL_START_GROUP_REGEX.find(normalized) ?: return null
     val accidental = match.groupValues[1]
     val numeral = match.groupValues[2]
     val degree = when (numeral.uppercase()) { "I" -> 1; "II" -> 2; "III" -> 3; "IV" -> 4; "V" -> 5; "VI" -> 6; "VII" -> 7; else -> return null }
     val major = numeral == numeral.uppercase()
     val detail = match.groupValues[3]
     val quality = when { 'ø' in detail -> "halfDiminished"; '°' in detail || 'o' in detail -> "diminished"; '+' in detail -> "augmented"; major -> "major"; else -> "minor" }
-    val seventh = Regex("(?:7|9|11|13|65|43|42)").containsMatchIn(detail.replace(Regex("(?:add|sus)\\d+"), ""))
+    val seventh = AURAL_SEVENTH_DIGITS_REGEX.containsMatchIn(detail.replace(AURAL_ADD_SUS_REGEX, ""))
     val seventhQuality = when { !seventh -> "none"; '△' in detail || 'Δ' in detail -> "major"; quality == "diminished" -> "diminished"; else -> "minor" }
     val symbol = when (quality) { "halfDiminished" -> "ø"; "diminished" -> "°"; "augmented" -> "+"; else -> "" }
     val canonical = if (major) numeral.uppercase() else numeral.lowercase()

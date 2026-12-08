@@ -1,15 +1,18 @@
 package com.acquiring.android
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
@@ -26,11 +29,19 @@ internal fun LibrarySongSuggestionPanel(
     if (!isExpanded) return
     LibrarySuggestionScroller(onLoadMore = onLoadMore, modifier = modifier) {
         if (isShowingRecent) {
-            SuggestionHeading("Recent")
+            item(key = "recent-heading", contentType = "heading") {
+                SuggestionHeading("Recent")
+            }
         } else if (suggestions.isEmpty() && searchQuery.isNotEmpty()) {
-            SuggestionMessage("No results found for '$searchQuery'")
+            item(key = "empty-message", contentType = "message") {
+                SuggestionMessage("No results found for '$searchQuery'")
+            }
         }
-        suggestions.forEach { song ->
+        items(
+            items = suggestions,
+            key = { it.slug },
+            contentType = { "song" }
+        ) { song ->
             LibrarySongRow(
                 title = song.displayTitle,
                 subtitle = song.displayArtist,
@@ -53,11 +64,19 @@ internal fun LibraryArtistSuggestionPanel(
     if (!isExpanded) return
     LibrarySuggestionScroller(onLoadMore = onLoadMore, modifier = modifier) {
         if (isShowingRecentArtists) {
-            SuggestionHeading("Recent")
+            item(key = "recent-artists-heading", contentType = "heading") {
+                SuggestionHeading("Recent")
+            }
         } else if (artistSuggestions.isEmpty() && searchArtistQuery.isNotEmpty()) {
-            SuggestionMessage("No artists matching '$searchArtistQuery'")
+            item(key = "empty-artists-message", contentType = "message") {
+                SuggestionMessage("No artists matching '$searchArtistQuery'")
+            }
         }
-        artistSuggestions.forEach { artistName ->
+        items(
+            items = artistSuggestions,
+            key = { it },
+            contentType = { "artist" }
+        ) { artistName ->
             LibrarySongRow(
                 title = CatalogDisplayName.artist(artistName),
                 subtitle = null,
@@ -91,16 +110,23 @@ private fun SuggestionMessage(text: String) {
 private fun LibrarySuggestionScroller(
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit
+    content: LazyListScope.() -> Unit
 ) {
-    val scrollState = rememberScrollState()
-    LaunchedEffect(scrollState.value, scrollState.maxValue) {
-        if (scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 100) {
-            onLoadMore()
+    val listState = rememberLazyListState()
+    val nearEnd by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && lastVisible >= total - 4
         }
     }
-    Column(
-        modifier = modifier.fillMaxWidth().verticalScroll(scrollState),
+    LaunchedEffect(nearEnd) {
+        if (nearEnd) onLoadMore()
+    }
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxWidth(),
         content = content
     )
 }

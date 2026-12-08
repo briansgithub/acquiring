@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -142,9 +143,15 @@ internal class SongPlaybackSettingsViewModel : ViewModel() {
         val store = dao ?: return
         persistJob = scope.launch {
             while (pending.isNotEmpty()) {
-                store.upsert(pending.removeFirst())
+                delay(PERSIST_DEBOUNCE_MS)
+                val next = pending.removeFirstOrNull() ?: continue
+                store.upsert(next)
             }
         }
+    }
+
+    private companion object {
+        const val PERSIST_DEBOUNCE_MS = 350L
     }
 
     private fun applyDefaults() {

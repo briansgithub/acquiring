@@ -64,6 +64,23 @@ interface SongDao {
     @Query("SELECT mode FROM song_browse_modes WHERE slug = :slug")
     suspend fun getModesForSlug(slug: String): List<String>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM song_browse_entries)")
+    suspend fun hasBrowseEntries(): Boolean
+
+    @Query(
+        """
+        SELECT slug, artist, title, complexityRating
+        FROM song_browse_entries
+        WHERE REPLACE(title, '-', ' ') LIKE '%' || REPLACE(TRIM(:query), '-', ' ') || '%'
+        ORDER BY
+            CASE WHEN title IS NULL OR TRIM(title) = '' THEN 1 ELSE 0 END,
+            title COLLATE NOCASE,
+            artist COLLATE NOCASE,
+            slug COLLATE NOCASE
+        """
+    )
+    suspend fun searchBrowseSongsByTitleFromBrowse(query: String): List<SongBrowseRow>
+
     @Query(
         """
         SELECT slug, artist, title, NULL AS complexityRating
@@ -77,7 +94,25 @@ interface SongDao {
             slug COLLATE NOCASE
         """
     )
-    suspend fun searchBrowseSongsByTitle(query: String): List<SongBrowseRow>
+    suspend fun searchBrowseSongsByTitleFromSongs(query: String): List<SongBrowseRow>
+
+    suspend fun searchBrowseSongsByTitle(query: String): List<SongBrowseRow> =
+        if (hasBrowseEntries()) searchBrowseSongsByTitleFromBrowse(query)
+        else searchBrowseSongsByTitleFromSongs(query)
+
+    @Query(
+        """
+        SELECT slug, artist, title, complexityRating
+        FROM song_browse_entries
+        WHERE REPLACE(artist, '-', ' ') LIKE '%' || REPLACE(TRIM(:query), '-', ' ') || '%'
+        ORDER BY
+            CASE WHEN title IS NULL OR TRIM(title) = '' THEN 1 ELSE 0 END,
+            title COLLATE NOCASE,
+            artist COLLATE NOCASE,
+            slug COLLATE NOCASE
+        """
+    )
+    suspend fun searchBrowseSongsByArtistFromBrowse(query: String): List<SongBrowseRow>
 
     @Query(
         """
@@ -92,7 +127,11 @@ interface SongDao {
             slug COLLATE NOCASE
         """
     )
-    suspend fun searchBrowseSongsByArtist(query: String): List<SongBrowseRow>
+    suspend fun searchBrowseSongsByArtistFromSongs(query: String): List<SongBrowseRow>
+
+    suspend fun searchBrowseSongsByArtist(query: String): List<SongBrowseRow> =
+        if (hasBrowseEntries()) searchBrowseSongsByArtistFromBrowse(query)
+        else searchBrowseSongsByArtistFromSongs(query)
 
     @Query(
         """
@@ -107,6 +146,26 @@ interface SongDao {
         """
     )
     suspend fun getBrowseSongsByArtist(artistName: String): List<SongBrowseRow>
+
+    @Query(
+        """
+        SELECT slug, artist, title, complexityRating
+        FROM song_browse_entries
+        WHERE REPLACE(title, '-', ' ') LIKE '%' || REPLACE(TRIM(:query), '-', ' ') || '%'
+           OR REPLACE(artist, '-', ' ') LIKE '%' || REPLACE(TRIM(:query), '-', ' ') || '%'
+        ORDER BY
+            CASE WHEN title IS NULL OR TRIM(title) = '' THEN 1 ELSE 0 END,
+            title COLLATE NOCASE,
+            artist COLLATE NOCASE,
+            slug COLLATE NOCASE
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getSearchSuggestionsFromBrowse(
+        query: String,
+        limit: Int = 20,
+        offset: Int = 0
+    ): List<SongBrowseRow>
 
     @Query(
         """
@@ -125,11 +184,19 @@ interface SongDao {
         LIMIT :limit OFFSET :offset
         """
     )
-    suspend fun getSearchSuggestions(
+    suspend fun getSearchSuggestionsFromSongs(
         query: String,
         limit: Int = 20,
         offset: Int = 0
     ): List<SongBrowseRow>
+
+    suspend fun getSearchSuggestions(
+        query: String,
+        limit: Int = 20,
+        offset: Int = 0
+    ): List<SongBrowseRow> =
+        if (hasBrowseEntries()) getSearchSuggestionsFromBrowse(query, limit, offset)
+        else getSearchSuggestionsFromSongs(query, limit, offset)
 
     @Query(
         """
@@ -144,7 +211,25 @@ interface SongDao {
     suspend fun getArtistSuggestions(query: String, limit: Int = 20, offset: Int = 0): List<String>
 
     @Query("SELECT slug, artist, title, NULL AS complexityRating FROM songs WHERE slug IN (:slugs)")
-    suspend fun getBrowseSongsBySlugs(slugs: List<String>): List<SongBrowseRow>
+    suspend fun getBrowseSongsBySlugsChunk(slugs: List<String>): List<SongBrowseRow>
+
+    suspend fun getBrowseSongsBySlugs(slugs: List<String>): List<SongBrowseRow> {
+        if (slugs.isEmpty()) return emptyList()
+        if (slugs.size <= 500) return getBrowseSongsBySlugsChunk(slugs)
+        val result = ArrayList<SongBrowseRow>(slugs.size)
+        for (chunk in slugs.chunked(500)) {
+            result.addAll(getBrowseSongsBySlugsChunk(chunk))
+        }
+        return result
+    }
+
+    @Query(
+        """
+        SELECT slug, artist, title, complexityRating
+        FROM song_browse_entries
+        """
+    )
+    suspend fun getSearchIndexRowsFromBrowse(): List<SongBrowseRow>
 
     @Query(
         """
@@ -152,7 +237,11 @@ interface SongDao {
         FROM songs
         WHERE """ + LOADABLE_SQL
     )
-    suspend fun getSearchIndexRows(): List<SongBrowseRow>
+    suspend fun getSearchIndexRowsFromSongs(): List<SongBrowseRow>
+
+    suspend fun getSearchIndexRows(): List<SongBrowseRow> =
+        if (hasBrowseEntries()) getSearchIndexRowsFromBrowse()
+        else getSearchIndexRowsFromSongs()
 
     @Query(
         """

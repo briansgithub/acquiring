@@ -1,5 +1,6 @@
 package com.acquiring.android
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -20,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -121,6 +124,7 @@ internal fun PlaybackRootOnlyRow(
                     .weight(ROOT_ONLY_PREVIOUS_WEIGHT)
                     .height(ROOT_ONLY_PREVIOUS_HEIGHT),
                 enabled = previousLabel.isNotEmpty(),
+                isPrior = true,
                 onClick = { onPreviewPitch(previousPitch) }
             )
         } else {
@@ -182,30 +186,57 @@ private fun RootOnlyDegreeCard(
     maximumDegreeFontSize: TextUnit,
     modifier: Modifier,
     enabled: Boolean,
+    isPrior: Boolean = false,
     onClick: () -> Unit,
     onDoubleClick: (() -> Unit)? = null,
     showPitchGauge: Boolean = false,
     pitchGaugeResult: MicrophonePitchTracker.PitchResult? = null,
     pitchGaugeLabel: String = ""
 ) {
+    val haptics = LocalHapticFeedback.current
+    val containerColor = if (isPrior) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val contentColor = if (isPrior) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val border = if (isPrior) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
+    } else {
+        null
+    }
     val gestureModifier = if (onDoubleClick != null) {
         modifier
             .semantics { contentDescription = description }
             .combinedClickable(
                 enabled = enabled,
-                onClick = onClick,
-                onDoubleClick = onDoubleClick
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onDoubleClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDoubleClick()
+                }
             )
     } else {
         modifier
             .semantics { contentDescription = description }
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
     }
     Surface(
         modifier = gestureModifier,
         shape = RoundedCornerShape(ROOT_ONLY_CARD_RADIUS),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary
+        color = containerColor,
+        contentColor = contentColor,
+        border = border
     ) {
         Box(modifier = Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
             if (showPitchGauge && pitchGaugeResult != null) {
@@ -221,8 +252,9 @@ private fun RootOnlyDegreeCard(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    title,
+                    text = title,
                     style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.80f),
                     maxLines = 1,
                     softWrap = false,
                     textAlign = TextAlign.Center,
@@ -251,25 +283,53 @@ private fun RootOnlyIntervalCard(
     onClick: () -> Unit,
     onDoubleClick: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     Surface(
         modifier = modifier
             .semantics {
                 contentDescription =
                     "Play root interval ${interval.spokenName}. Double tap to sing it back."
             }
-            .combinedClickable(onClick = onClick, onDoubleClick = onDoubleClick),
+            .combinedClickable(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+                onDoubleClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDoubleClick()
+                }
+            ),
         shape = RoundedCornerShape(ROOT_ONLY_CARD_RADIUS),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+        )
     ) {
-        Box(modifier = Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
             Text(
-                text = interval.shorthand,
+                text = "Interval",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.72f),
+                maxLines = 1,
                 textAlign = TextAlign.Center,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
+                modifier = Modifier.fillMaxWidth()
             )
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Text(
+                    text = interval.shorthand,
+                    textAlign = TextAlign.Center,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

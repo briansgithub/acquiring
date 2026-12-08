@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -75,7 +76,10 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
     minimumPopularityPercent: Int? = null, onMinimumPopularityChange: (Int) -> Unit = {},
     minimumCoreLength: Int = 2, onMinimumCoreLengthChange: (Int) -> Unit = {},
     browseStorageName: String = "aural_catalog_browse") {
-    val storage = LocalContext.current.applicationContext.getSharedPreferences(browseStorageName, android.content.Context.MODE_PRIVATE)
+    val appContext = LocalContext.current.applicationContext
+    val storage = remember(appContext, browseStorageName) {
+        appContext.getSharedPreferences(browseStorageName, android.content.Context.MODE_PRIVATE)
+    }
     var query by remember { mutableStateOf(runCatching {
         Json.decodeFromString<AuralProgressionQuery>(storage.getString("progressionQuery", "").orEmpty())
     }.getOrDefault(AuralProgressionQuery())) }
@@ -102,10 +106,16 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
     val liveRankings = remember { mutableSetOf<AuralCatalog.Ranking>() }
     val scope = rememberCoroutineScope()
     var migrateLengthOrder by remember { mutableStateOf(storage.getInt("lengthOrderVersion",0) < 1) }
-    val savedIndex = storage.getInt("scrollIndex",0)
-    val migratedIndex = if(storage.getInt("browseLayoutVersion",0) == 0 && storage.contains("scrollIndex")) savedIndex + 1 else savedIndex
-    val scroll = rememberLazyListState(if(migrateLengthOrder) 0 else migratedIndex,
-        if(migrateLengthOrder) 0 else storage.getInt("scrollOffset",0))
+    val (initialScrollIndex, initialScrollOffset) = remember(storage, migrateLengthOrder) {
+        if (migrateLengthOrder) {
+            0 to 0
+        } else {
+            val savedIndex = storage.getInt("scrollIndex", 0)
+            val migratedIndex = if (storage.getInt("browseLayoutVersion", 0) == 0 && storage.contains("scrollIndex")) savedIndex + 1 else savedIndex
+            migratedIndex to storage.getInt("scrollOffset", 0)
+        }
+    }
+    val scroll = rememberLazyListState(initialScrollIndex, initialScrollOffset)
     val effective = if (catalog.supportsModeAnalysis) settings else settings.copy(analysis="allModes")
     val rankingPreferences = effective.copy(flatList=false,groupingPriority="length")
     val ungrouped = settings.groupingPriority == "none"
@@ -228,8 +238,10 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
         pages[leaf.id]?.rows.orEmpty().forEachIndexed { index,row -> append(row,0,row.target.id,"${index+1}") }
     }
     // Read expansion state in the composable scope so LazyColumn rebuilds its item set on collapse.
-    val visibleRows=primaryGroups.flatMap { it.leaves }.filter { pages[it.id]!=null }
-        .associate { it.id to displays(it) }
+    val visibleRows = remember(primaryGroups, pages, expandedRows, children, settings.flatList) {
+        primaryGroups.flatMap { it.leaves }.filter { pages[it.id] != null }
+            .associate { it.id to displays(it) }
+    }
     LaunchedEffect(loadedKey,expandedSecondary,settings.groupingPriority) {
         if(loadedKey==queryKey) primaryGroups.flatMap { it.leaves }.filter { (ungrouped || it.id in expandedSecondary) && pages[it.id]==null }.forEach { load(it) }
     }
@@ -256,9 +268,29 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
             editor.apply()
         }
     }
-    LaunchedEffect(scroll) { snapshotFlow { scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset }.collect { (index,offset) ->
-        if(!loadingGroups && loadedKey==queryKey) storage.edit().putInt("scrollIndex",index).putInt("scrollOffset",offset).apply()
-    } }
+    val latestCanSaveScroll by rememberUpdatedState(!loadingGroups && loadedKey == queryKey)
+    LaunchedEffect(scroll) {
+        snapshotFlow { scroll.isScrollInProgress }
+            .filter { !it }
+            .collect {
+                if (latestCanSaveScroll) {
+                    storage.edit()
+                        .putInt("scrollIndex", scroll.firstVisibleItemIndex)
+                        .putInt("scrollOffset", scroll.firstVisibleItemScrollOffset)
+                        .apply()
+                }
+            }
+    }
+    DisposableEffect(scroll, storage) {
+        onDispose {
+            if (latestCanSaveScroll) {
+                storage.edit()
+                    .putInt("scrollIndex", scroll.firstVisibleItemIndex)
+                    .putInt("scrollOffset", scroll.firstVisibleItemScrollOffset)
+                    .apply()
+            }
+        }
+    }
 
     LazyColumn(state=scroll, modifier=modifier.fillMaxSize().testTag("AuralCatalog")) {
         item(key="browse-controls") {
@@ -348,11 +380,11 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
                 if(loadingGroups) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("AuralCatalogLoading"))
             }
         }
-            if (!loadingGroups && catalogError == null && primaryGroups.isEmpty()) item(key="no-matches") {
+            if (!loadingGroups && catalogError == null && primaryGroups.isEmpty()) item(key="no-matches", contentType="empty") {
                 Text("No progressions with at least $minimumCoreLength chords match your filters.",Modifier.padding(16.dp).testTag("AuralNoMatchingGroups"))
             }
             primaryGroups.forEach { primary ->
-                if(!ungrouped) item(key=primary.id) {
+                if(!ungrouped) item(key=primary.id, contentType="primary") {
                     val open=primary.id in expandedPrimary
                     ListItem(headlineContent={Text(primary.label,style=MaterialTheme.typography.titleMedium)},
                         supportingContent={Text(if(startFirst) "${primary.leaves.size} sequence lengths" else "${primary.leaves.size} starting-chord groups")},
@@ -361,7 +393,7 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
                     Divider()
                 }
                 if(ungrouped || primary.id in expandedPrimary) primary.leaves.forEach { leaf ->
-                    if(!ungrouped) item(key="sub:${primary.id}:${leaf.id}") {
+                    if(!ungrouped) item(key="sub:${primary.id}:${leaf.id}", contentType="subgroup") {
                         val open=leaf.id in expandedSecondary
                         val label=if(startFirst) "${leaf.length} chords" else "Starts with ${leaf.start.label}"
                         val page=pages[leaf.id]
@@ -376,9 +408,9 @@ internal fun AuralCatalogScreen(catalog: AuralCatalog, settings: AuralExampleSet
                             modifier=Modifier.padding(start=16.dp).clickable{toggleLeaf(leaf)}.testTag("AuralSubgroup-${leaf.id}"))
                     }
                     if(ungrouped || leaf.id in expandedSecondary) {
-                        if(!ungrouped) item(key="review:${leaf.id}") { TextButton(onClick={ onReview(pages[leaf.id]?.rows.orEmpty().take(30).toList()) },
+                        if(!ungrouped) item(key="review:${leaf.id}", contentType="review") { TextButton(onClick={ onReview(pages[leaf.id]?.rows.orEmpty().take(30).toList()) },
                             enabled=pages[leaf.id]?.rows?.isNotEmpty()==true && !loadingGroups && query==appliedQuery) {Text("Review this subgroup")} }
-                        items(visibleRows[leaf.id].orEmpty(),key={it.key}) { entry ->
+                        items(visibleRows[leaf.id].orEmpty(),key={it.key}, contentType={"patternRow"}) { entry ->
                             val row=entry.row
                             Row(Modifier.fillMaxWidth().padding(start=(24+minOf(entry.depth,4)*8).dp,end=8.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Column(Modifier.widthIn(min=48.dp,max=88.dp).padding(end=8.dp),horizontalAlignment=Alignment.CenterHorizontally) {

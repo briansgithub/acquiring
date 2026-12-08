@@ -129,7 +129,7 @@ private fun List<MelodyNote>.timedNotes(): List<TimedMelodyNote> =
  * for melody-heavy songs and can contend with the audio renderer.
  */
 internal class PlaybackActiveEventIndex(
-    section: ExtractedSection,
+    private val section: ExtractedSection,
     melody: List<MelodyNote>
 ) {
     private val chords = section.timedChords()
@@ -149,6 +149,91 @@ internal class PlaybackActiveEventIndex(
             if (beat < event.onset + event.note.duration) return event.note
         }
         return null
+    }
+
+    fun resolveChordRootIntervalState(currentBeat: Double): ChordRootIntervalState? {
+        var activeIndex = -1
+        for (index in lastChordOnsetAtOrBefore(currentBeat) downTo 0) {
+            val event = chords[index]
+            if (currentBeat < event.onset + event.duration) {
+                activeIndex = index
+                break
+            }
+        }
+        if (activeIndex < 0) return null
+        val active = chords[activeIndex]
+        if (active.duration <= 0.0 || active.chord.isRestEvent()) return null
+        val currentRoot = ChordInterpreter.resolveChordRoot(
+            active.chord,
+            section.getKeyAtBeat(active.onset)
+        ) ?: return null
+
+        var previousRoot: ResolvedChordRoot? = null
+        for (index in activeIndex - 1 downTo 0) {
+            val event = chords[index]
+            if (event.onset >= active.onset || event.duration <= 0.0 || event.chord.isRestEvent()) continue
+            val resolved = ChordInterpreter.resolveChordRoot(event.chord, section.getKeyAtBeat(event.onset))
+            if (resolved != null) {
+                previousRoot = resolved
+                break
+            }
+        }
+        return ChordRootIntervalState(
+            previous = previousRoot,
+            current = currentRoot,
+            previousIntervalPitch = previousRoot?.simpleModePitch,
+            currentIntervalPitch = currentRoot.simpleModePitch,
+            interval = previousRoot?.let {
+                calculateNamedInterval(it.simpleModePitch, currentRoot.simpleModePitch)
+            },
+            previousDegreeLabel = previousRoot?.let {
+                MusicTheory.getDegreeLabelFromSpelling(it.pitch, it.sourceKey)
+            },
+            currentDegreeLabel = MusicTheory.getDegreeLabelFromSpelling(currentRoot.pitch, currentRoot.sourceKey)
+        )
+    }
+
+    fun resolveMelodyIntervalState(currentBeat: Double): MelodyIntervalState? {
+        var activeIndex = -1
+        for (index in lastNoteOnsetAtOrBefore(currentBeat) downTo 0) {
+            val event = notes[index]
+            if (currentBeat < event.onset + event.note.duration) {
+                activeIndex = index
+                break
+            }
+        }
+        if (activeIndex < 0) return null
+        val active = notes[activeIndex]
+        if (active.note.isRest || active.note.duration <= 0.0) return null
+        val activeKey = section.getKeyAtBeat(active.onset)
+        val currentPitch = MusicTheory.resolveScaleDegreePitch(
+            sd = active.note.sd,
+            relativeOctave = active.note.octave,
+            key = activeKey
+        ) ?: return null
+
+        val immediatePrevious = notes.getOrNull(activeIndex - 1)
+        val previousKey = immediatePrevious?.let { section.getKeyAtBeat(it.onset) }
+        val previousPitch = if (
+            immediatePrevious != null &&
+            !immediatePrevious.note.isRest &&
+            immediatePrevious.note.duration > 0.0
+        ) {
+            MusicTheory.resolveScaleDegreePitch(
+                sd = immediatePrevious.note.sd,
+                relativeOctave = immediatePrevious.note.octave,
+                key = previousKey!!
+            )
+        } else null
+        previousPitch ?: return null
+
+        return MelodyIntervalState(
+            previous = previousPitch,
+            current = currentPitch,
+            interval = calculateNamedInterval(previousPitch, currentPitch),
+            previousDegreeLabel = MusicTheory.getDegreeLabelFromSpelling(previousPitch, previousKey!!),
+            currentDegreeLabel = MusicTheory.getDegreeLabelFromSpelling(currentPitch, activeKey)
+        )
     }
 
     private fun lastChordOnsetAtOrBefore(beat: Double): Int {

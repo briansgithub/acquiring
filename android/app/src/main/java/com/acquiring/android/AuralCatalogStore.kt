@@ -39,6 +39,14 @@ internal class AuralPreparedResource<T : AutoCloseable>(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun trimIfPrepared(action: (T) -> Unit) {
+        val current = prepared ?: return
+        if (current.isCompleted && !current.isCancelled) {
+            runCatching { action(current.getCompleted()) }
+        }
+    }
+
     /** Staging and validation happen first. Failed replacement leaves the prepared reader intact. */
     suspend fun replace(install: () -> Unit) = acquisitions.withLock {
         users.first { it == 0 }
@@ -86,10 +94,18 @@ internal class AuralCatalogStore private constructor(private val context: Contex
 
     suspend fun replaceInstalled(install: () -> Unit) { resource.replace(install); warm() }
 
+    fun trimCaches() {
+        resource.trimIfPrepared { it.trimCaches() }
+    }
+
     companion object {
         @Volatile private var instance: AuralCatalogStore? = null
         fun get(context: Context): AuralCatalogStore = instance ?: synchronized(this) {
             instance ?: AuralCatalogStore(context.applicationContext).also { instance = it }
+        }
+
+        fun trimIfInitialized() {
+            instance?.trimCaches()
         }
     }
 }

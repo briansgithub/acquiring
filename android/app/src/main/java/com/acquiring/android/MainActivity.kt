@@ -303,10 +303,10 @@ internal fun MainScreen(
             )
         } finally { exampleSongsDownloading = false }
     }
-    LaunchedEffect(Unit) {
-        // Let the home screen draw before reading the progression index on the I/O dispatcher.
-        withFrameNanos { }
-        AuralCatalogStore.get(context).warm()
+    LaunchedEffect(isShowingAuralQuiz) {
+        // Reading the progression index costs tens of seconds of CPU, so pay for it when
+        // ear training opens rather than on every launch. Playback never needs it.
+        if (isShowingAuralQuiz) AuralCatalogStore.get(context).warm()
     }
     val downloadCatalog: () -> Unit = {
         scope.launch {
@@ -397,6 +397,15 @@ internal fun MainScreen(
     // is insert-if-absent, so the usual case is one query and no writes.
     LaunchedEffect(activeDb, userDb) {
         runCatching { HarvestLedger.replay(activeDb, userDb) }
+    }
+    // Indexing the whole catalog costs tens of seconds of CPU, so build it the first time
+    // a search box is used, not on every launch. Until then, searches query the database.
+    var searchIndexWanted by remember { mutableStateOf(false) }
+    LaunchedEffect(hasSearchTitleFocus, hasSearchArtistFocus) {
+        if (hasSearchTitleFocus || hasSearchArtistFocus) searchIndexWanted = true
+    }
+    LaunchedEffect(activeDb, searchIndexWanted) {
+        if (!searchIndexWanted) return@LaunchedEffect
         val rows = withContext(Dispatchers.IO) {
             runCatching { activeDb.songDao().getSearchIndexRows() }.getOrDefault(emptyList())
         }
@@ -587,6 +596,7 @@ internal fun MainScreen(
         if (searchQuery.isNotEmpty() && hasSearchTitleFocus) {
             titleOffset = 0
             if (catalogSearchIndex.isLoaded) {
+                kotlinx.coroutines.delay(150)
                 suggestions = withContext(Dispatchers.Default) {
                     catalogSearchIndex.songSuggestions(searchQuery, limit = 20, offset = 0)
                 }
@@ -621,6 +631,7 @@ internal fun MainScreen(
         if (searchArtistQuery.isNotEmpty() && hasSearchArtistFocus) {
             artistOffset = 0
             if (catalogSearchIndex.isLoaded) {
+                kotlinx.coroutines.delay(150)
                 isShowingRecentArtists = false
                 artistSuggestions = withContext(Dispatchers.Default) {
                     catalogSearchIndex.artistSuggestions(searchArtistQuery, limit = 20, offset = 0)
@@ -1052,7 +1063,9 @@ internal fun MainScreen(
                         } else {
                             scope.launch {
                                 val results = if (catalogSearchIndex.isLoaded) {
-                                    catalogSearchIndex.songsByTitle(query)
+                                    withContext(Dispatchers.Default) {
+                                        catalogSearchIndex.songsByTitle(query)
+                                    }
                                 } else {
                                     activeDb.songDao().searchBrowseSongsByTitle(query)
                                 }
@@ -1070,11 +1083,13 @@ internal fun MainScreen(
                                 try {
                                     val nextOffset = titleOffset + 20
                                     val nextSuggestions = if (catalogSearchIndex.isLoaded) {
-                                        catalogSearchIndex.songSuggestions(
-                                            requestedQuery,
-                                            limit = 20,
-                                            offset = nextOffset
-                                        )
+                                        withContext(Dispatchers.Default) {
+                                            catalogSearchIndex.songSuggestions(
+                                                requestedQuery,
+                                                limit = 20,
+                                                offset = nextOffset
+                                            )
+                                        }
                                     } else {
                                         activeDb.songDao().getSearchSuggestions(
                                             requestedQuery,
@@ -1100,11 +1115,13 @@ internal fun MainScreen(
                                 try {
                                     val nextOffset = artistOffset + 20
                                     val nextSuggestions = if (catalogSearchIndex.isLoaded) {
-                                        catalogSearchIndex.artistSuggestions(
-                                            requestedQuery,
-                                            limit = 20,
-                                            offset = nextOffset
-                                        )
+                                        withContext(Dispatchers.Default) {
+                                            catalogSearchIndex.artistSuggestions(
+                                                requestedQuery,
+                                                limit = 20,
+                                                offset = nextOffset
+                                            )
+                                        }
                                     } else {
                                         activeDb.songDao().getArtistSuggestions(
                                             requestedQuery,
@@ -1158,7 +1175,9 @@ internal fun MainScreen(
                         } else {
                             scope.launch {
                                 val results = if (catalogSearchIndex.isLoaded) {
-                                    catalogSearchIndex.songsByArtist(query)
+                                    withContext(Dispatchers.Default) {
+                                        catalogSearchIndex.songsByArtist(query)
+                                    }
                                 } else {
                                     activeDb.songDao().searchBrowseSongsByArtist(query)
                                 }
