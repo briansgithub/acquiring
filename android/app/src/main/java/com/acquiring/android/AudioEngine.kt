@@ -46,10 +46,63 @@ object AudioEngine {
     }
 
     enum class PlaybackChannel {
-        MELODY, CHORD, PREVIEW
+        MELODY, CHORD, PREVIEW,
+
+        /** A held reference tone; owned by [startDrone]/[stopDrone], not by transport or card previews. */
+        DRONE
     }
 
-    private val allPlaybackChannels = PlaybackChannel.entries.toSet()
+    // The drone is deliberately outside "all": pausing, resetting or tapping a card must not cut it.
+    private val allPlaybackChannels = PlaybackChannel.entries.filter { it != PlaybackChannel.DRONE }.toSet()
+
+    private val droneChannels = setOf(PlaybackChannel.DRONE)
+    private const val DRONE_FIRST_CHUNK_MS = 2_000
+    private const val DRONE_CHUNK_MS = 20_000
+    private const val DRONE_CHUNK_OVERLAP_MS = 20L
+    private const val DRONE_FADE_OUT_MS = 120
+    private var droneJob: kotlinx.coroutines.Job? = null
+    private val _droneKey = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Identifies what the drone is sounding (the caller's key), or null when it is off. */
+    val droneKey: kotlinx.coroutines.flow.StateFlow<String?> = _droneKey
+
+    /**
+     * Holds [midiNotes] indefinitely on the DRONE channel. Static buffers are capped, so the tone
+     * is rendered in chunks and the next one is synthesised while the current one plays.
+     */
+    fun startDrone(key: String, midiNotes: List<Int>) {
+        stopDrone()
+        val notes = midiNotes.toList()
+        _droneKey.value = key
+        val token = capturePlaybackToken(PlaybackChannel.DRONE)
+        droneJob = engineScope.launch {
+            var chunkMs = DRONE_FIRST_CHUNK_MS
+            var current = prepareChord(notes, chunkMs, channel = PlaybackChannel.DRONE, playbackToken = token)
+            while (isActive && current != null) {
+                val startedAt = System.nanoTime()
+                if (!startPreparedPlayback(current)) break
+                val playedMs = chunkMs
+                chunkMs = DRONE_CHUNK_MS
+                current = prepareChord(notes, chunkMs, channel = PlaybackChannel.DRONE, playbackToken = token)
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                delay((playedMs - DRONE_CHUNK_OVERLAP_MS - elapsedMs).coerceAtLeast(0L))
+            }
+            if (isActive) _droneKey.compareAndSet(key, null)
+        }
+    }
+
+    fun stopDrone() {
+        droneJob?.cancel()
+        droneJob = null
+        _droneKey.value = null
+        val sounding = synchronized(activeTracks) {
+            invalidatePendingPlayback(droneChannels)
+            PlaybackSnapshot(
+                activeTracks.filter { it.channel in droneChannels }.mapTo(mutableSetOf()) { it.id }
+            )
+        }
+        fadeOutAndStopPlayback(sounding, durationMs = DRONE_FADE_OUT_MS)
+    }
 
     var currentWaveform = Waveform.CLARINET
     var globalTranspose = 0

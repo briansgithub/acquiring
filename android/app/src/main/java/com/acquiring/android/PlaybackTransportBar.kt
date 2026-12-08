@@ -423,9 +423,12 @@ internal fun PlaybackTransportBar(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                            PlaybackModeSelector(
+                            PlaybackModeToggle(
                                 isSimpleMode = isSimpleMode,
-                                onSimpleModeChange = onSimpleModeChange
+                                onToggle = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSimpleModeChange(!isSimpleMode)
+                                }
                             )
                             if (sectionOptions.size > 1) {
                                 PlaybackSectionSelector(
@@ -486,60 +489,29 @@ internal fun PlaybackTransportBar(
 }
 
 @Composable
-private fun PlaybackModeSelector(
+private fun PlaybackModeToggle(
     isSimpleMode: Boolean,
-    onSimpleModeChange: (Boolean) -> Unit
+    onToggle: () -> Unit
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val label = if (isSimpleMode) "Root" else "Full"
-    PlaybackOutlinedSelector(
-        label = label,
-        caption = null,
+    PlaybackTransportIconButton(
+        onClick = onToggle,
         width = 64.dp,
         active = isSimpleMode,
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
-        testTag = PLAYBACK_MODE_SWITCH_TEST_TAG,
-        stateDescription = if (isSimpleMode) "Root Only" else "Full Chords"
+        modifier = Modifier
+            .testTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
+            .semantics {
+                contentDescription = if (isSimpleMode) "Playing chord roots only" else "Playing full chords"
+                stateDescription = if (isSimpleMode) "Root Only" else "Full Chords"
+                role = Role.Button
+            }
     ) {
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = "Full Chords",
-                        fontWeight = if (!isSimpleMode) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (!isSimpleMode) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                },
-                leadingIcon = { RadioButton(selected = !isSimpleMode, onClick = null) },
-                onClick = {
-                    onSimpleModeChange(false)
-                    expanded = false
-                }
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = "Root Only",
-                        fontWeight = if (isSimpleMode) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSimpleMode) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                },
-                leadingIcon = { RadioButton(selected = isSimpleMode, onClick = null) },
-                onClick = {
-                    onSimpleModeChange(true)
-                    expanded = false
-                }
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 

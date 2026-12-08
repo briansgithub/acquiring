@@ -196,16 +196,13 @@ class PlaybackTransportSelectorsUiTest {
             useUnmergedTree = true
         ).fetchSemanticsNodes().single().config
 
-        clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
         assertTrue(composeTestRule.onAllNodesWithTag(cueTag(PlaybackRootDegreeCue.OFF)).fetchSemanticsNodes().isEmpty())
-        clickText("Full Chords")
         clickTag(PLAYBACK_VOICE_BUTTON_TEST_TAG)
         assertTrue(cueSelected(PlaybackRootDegreeCue.OFF))
         val slider = composeTestRule.onNodeWithTag(PLAYBACK_VOICE_VOLUME_TEST_TAG, useUnmergedTree = true)
         slider.performSemanticsAction(SemanticsActions.SetProgress) { setProgress -> setProgress(0.25f) }
         clickTag(cueTag(PlaybackRootDegreeCue.ROOT_PULSES))
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Root Only")
 
         clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)
         clickTag("PlaybackSection-chorus")
@@ -214,7 +211,6 @@ class PlaybackTransportSelectorsUiTest {
         assertEquals(0.25f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
         clickTag(cueTag(PlaybackRootDegreeCue.ROOT_PULSES))
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Full Chords")
         val disabledDial = arpeggioDial("Arpeggiate\n(cycles per beat): Off")
         assertEquals(DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX.toFloat(),
             disabledDial[SemanticsProperties.ProgressBarRangeInfo].current)
@@ -335,7 +331,6 @@ class PlaybackTransportSelectorsUiTest {
         waitForAdvancingPlayback()
 
         clickTag(PLAYBACK_MODE_SWITCH_TEST_TAG)
-        clickText("Root Only")
         waitForAdvancingPlayback()
 
         clickTag(PLAYBACK_SECTION_BUTTON_TEST_TAG)

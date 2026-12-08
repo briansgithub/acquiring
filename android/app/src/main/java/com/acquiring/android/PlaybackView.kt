@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -239,6 +240,7 @@ internal fun PlaybackTab(
     autoStart: Boolean = false,
     onSectionComplete: (String) -> Unit = {},
     onHomeReferenceActions: (() -> Unit, () -> Unit) -> Unit = { _, _ -> },
+    onHomeDroneActions: (() -> Unit, () -> Unit) -> Unit = { _, _ -> },
     rootDegreeCue: PlaybackRootDegreeCue = PlaybackRootDegreeCue.OFF,
     onRootDegreeCueChange: (PlaybackRootDegreeCue) -> Unit = {},
     voiceVolume: Float = DEFAULT_PLAYBACK_VOICE_VOLUME,
@@ -1077,6 +1079,13 @@ internal fun PlaybackTab(
         )
     }
 
+    // Long-pressing a home card holds its note/chord; pressing the same card again releases it,
+    // and pressing the other card swaps the drone over.
+    fun toggleHomeDrone(key: String, notes: List<Int>) {
+        if (AudioEngine.droneKey.value == key) AudioEngine.stopDrone() else AudioEngine.startDrone(key, notes)
+    }
+    DisposableEffect(Unit) { onDispose { AudioEngine.stopDrone() } }
+
     val togglePlayback = {
         if (!isScrubbing && bpm > 0.0) {
             intervalPreviewJob?.cancel()
@@ -1100,6 +1109,10 @@ internal fun PlaybackTab(
         onHomeReferenceActions(
             { playCardPreview(listOf(tessituraPreviewMidi(homeReference.note))) },
             { playCardPreview(homeReference.chord) }
+        )
+        onHomeDroneActions(
+            { toggleHomeDrone(HOME_NOTE_DRONE_KEY, listOf(tessituraPreviewMidi(homeReference.note))) },
+            { toggleHomeDrone(HOME_CHORD_DRONE_KEY, homeReference.chord) }
         )
         onPersistentPracticeActions(
             isPersistentMonitoring,

@@ -4,7 +4,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,39 @@ internal const val PLAYBACK_HELP_BUTTON_TEST_TAG = "playback.help"
 internal const val PLAYBACK_LOCK_IN_MAJOR_TEST_TAG = "playback.lockInMajor"
 internal const val PLAYBACK_BACKGROUND_TOGGLE_TEST_TAG = "playback.backgroundPlayback"
 
+/** Tap plays the reference once; long-press toggles a held drone, shown by the filled card. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeReferenceCard(
+    enabled: Boolean,
+    droneOn: Boolean,
+    description: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (droneOn) scheme.primary else scheme.primaryContainer,
+        contentColor = if (droneOn) scheme.onPrimary else scheme.onPrimaryContainer,
+        border = if (enabled) BorderStroke(1.dp, scheme.primary.copy(alpha = if (droneOn) 0.9f else 0.28f)) else null,
+        modifier = Modifier
+            .size(44.dp)
+            .testTag(testTag)
+            .semantics {
+                contentDescription = description
+                stateDescription = if (droneOn) "Drone on. Long press to stop." else "Long press for drone."
+                role = Role.Button
+            }
+            .clip(RoundedCornerShape(10.dp))
+            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) { content() }
+    }
+}
+
 @Composable
 internal fun PlaybackScreenHeader(
     titleText: String?,
@@ -69,6 +104,10 @@ internal fun PlaybackScreenHeader(
     onPlayHomeNote: () -> Unit,
     onPlayHomeChord: () -> Unit,
     isMonitoring: Boolean,
+    noteDroneOn: Boolean = false,
+    chordDroneOn: Boolean = false,
+    onToggleHomeNoteDrone: () -> Unit = {},
+    onToggleHomeChordDrone: () -> Unit = {},
     onToggleMonitoring: () -> Unit,
     onJumpToPassage: (() -> Unit)? = null,
     onShowHelp: () -> Unit,
@@ -184,37 +223,35 @@ internal fun PlaybackScreenHeader(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
+                HomeReferenceCard(
+                    enabled = keyDisplay != null,
+                    droneOn = noteDroneOn,
+                    description = "Play scale degree 1",
+                    testTag = "PlaybackHomeNote",
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPlayHomeNote()
                     },
-                    enabled = keyDisplay != null,
-                    colors = homeButtonColors,
-                    border = if (keyDisplay != null) homeButtonBorder else null,
-                    contentPadding = PaddingValues(4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("PlaybackHomeNote")
-                        .semantics { contentDescription = "Play scale degree 1" }
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleHomeNoteDrone()
+                    }
                 ) {
                     ScaleDegreeText(label = "1\u0302", fontSize = 22.sp)
                 }
-                FilledTonalButton(
+                HomeReferenceCard(
+                    enabled = keyDisplay != null,
+                    droneOn = chordDroneOn,
+                    description = "Play home chord",
+                    testTag = "PlaybackHomeChord",
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPlayHomeChord()
                     },
-                    enabled = keyDisplay != null,
-                    colors = homeButtonColors,
-                    border = if (keyDisplay != null) homeButtonBorder else null,
-                    contentPadding = PaddingValues(4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("PlaybackHomeChord")
-                        .semantics { contentDescription = "Play home chord" }
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleHomeChordDrone()
+                    }
                 ) {
                     RomanNumeralText(display = RomanNumeralDisplay.fromChord("I", null), fontSize = 22.sp)
                 }

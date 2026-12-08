@@ -158,6 +158,9 @@ internal fun PlaybackDestination(
     val resetAction = remember { arrayOf({}) }
     val homeNoteAction = remember(selectedSectionKey) { arrayOf({}) }
     val homeChordAction = remember(selectedSectionKey) { arrayOf({}) }
+    val homeNoteDroneAction = remember(selectedSectionKey) { arrayOf({}) }
+    val homeChordDroneAction = remember(selectedSectionKey) { arrayOf({}) }
+    val droneKey by AudioEngine.droneKey.collectAsState()
     val persistentToggle = remember { arrayOf({}) }
     val persistentStop = remember { arrayOf({}) }
     val playbackArtistLabel = song.artist?.takeIf { it.isNotBlank() }?.let { song.displayArtist }
@@ -219,6 +222,10 @@ internal fun PlaybackDestination(
                 keyDisplay = playbackKeyDisplay,
                 onPlayHomeNote = { homeNoteAction[0]() },
                 onPlayHomeChord = { homeChordAction[0]() },
+                noteDroneOn = droneKey == HOME_NOTE_DRONE_KEY,
+                chordDroneOn = droneKey == HOME_CHORD_DRONE_KEY,
+                onToggleHomeNoteDrone = { homeNoteDroneAction[0]() },
+                onToggleHomeChordDrone = { homeChordDroneAction[0]() },
                 isMonitoring = isPersistentMonitoring,
                 onToggleMonitoring = { persistentToggle[0]() },
                 onJumpToPassage = initialPassage?.let { passage ->
@@ -256,6 +263,10 @@ internal fun PlaybackDestination(
                 onHomeReferenceActions = { note, chord ->
                     homeNoteAction[0] = note
                     homeChordAction[0] = chord
+                },
+                onHomeDroneActions = { note, chord ->
+                    homeNoteDroneAction[0] = note
+                    homeChordDroneAction[0] = chord
                 },
                 globalTranspose = globalTranspose,
                 tempoPercent = playbackTempoPercent,

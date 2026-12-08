@@ -3,6 +3,9 @@ package com.acquiring.android
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal const val HOME_NOTE_DRONE_KEY = "home-note"
+internal const val HOME_CHORD_DRONE_KEY = "home-chord"
+
 internal data class PlaybackHomeReference(val note: Int, val chord: List<Int>)
 
 /** References follow the sounding key, independently of chord inversions or display context. */
