@@ -34,6 +34,8 @@ fun PlaylistsSection(
     songDao: SongDao,
     onSongClick: (SongBrowseRow) -> Unit,
     onPlayPlaylist: (String, Boolean) -> Unit = { _, _ -> },
+    favoritesSortOrder: FavoritesSortOrder = FavoritesSortOrder.ALPHABETICAL,
+    onFavoritesSortOrderChange: (FavoritesSortOrder) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var expandedPlaylistId by rememberSaveable(key = "expandedPlaylistIdFavoritesDefault") {
@@ -41,11 +43,18 @@ fun PlaylistsSection(
     }
     var summaries by remember { mutableStateOf<List<PlaylistSummary>>(emptyList()) }
     var summariesLoaded by remember { mutableStateOf(false) }
-    var songs by remember { mutableStateOf<List<SongBrowseRow>>(emptyList()) }
+    var rawSongs by remember { mutableStateOf<List<SongBrowseRow>>(emptyList()) }
     var isLoadingSongs by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val displayedSongs = remember(rawSongs, expandedPlaylistId, favoritesSortOrder) {
+        if (expandedPlaylistId == PlaylistIds.FAVORITES) {
+            rawSongs.inFavoritesOrder(favoritesSortOrder)
+        } else {
+            rawSongs
+        }
+    }
 
     LaunchedEffect(playlistDao, revision) {
         summaries = try {
@@ -64,23 +73,22 @@ fun PlaylistsSection(
     }
 
     LaunchedEffect(playlistDao, songDao, expandedPlaylistId, revision) {
-        songs = emptyList()
+        rawSongs = emptyList()
         isLoadingSongs = true
         loadError = null
         try {
             val slugs = playlistDao.getSlugsIn(expandedPlaylistId)
-            songs = if (slugs.isEmpty()) {
+            rawSongs = if (slugs.isEmpty()) {
                 emptyList()
             } else {
                 val bySlug = songDao.getBrowseSongsBySlugs(slugs).associateBy { it.slug }
-                val loaded = slugs.mapNotNull(bySlug::get)
-                if (expandedPlaylistId == PlaylistIds.FAVORITES) loaded.inFavoritesOrder() else loaded
+                slugs.mapNotNull(bySlug::get)
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             loadError = error.message ?: "Unable to load this playlist"
-            songs = emptyList()
+            rawSongs = emptyList()
         } finally {
             isLoadingSongs = false
         }
@@ -121,10 +129,14 @@ fun PlaylistsSection(
                     }
                 )
                 if (showingFavorites) {
+                    FavoritesSortControl(
+                        sortOrder = favoritesSortOrder,
+                        onSortOrderChange = onFavoritesSortOrderChange
+                    )
                     PlaylistSongBody(
                         playlistName = favorites?.name ?: PlaylistIds.FAVORITES_NAME,
                         playlistId = PlaylistIds.FAVORITES,
-                        songs = songs,
+                        songs = displayedSongs,
                         isLoadingSongs = isLoadingSongs,
                         loadError = loadError,
                         onSongClick = onSongClick,
@@ -155,7 +167,7 @@ fun PlaylistsSection(
                     PlaylistSongBody(
                         playlistName = summary.name,
                         playlistId = summary.id,
-                        songs = songs,
+                        songs = displayedSongs,
                         isLoadingSongs = isLoadingSongs,
                         loadError = loadError,
                         onSongClick = onSongClick,

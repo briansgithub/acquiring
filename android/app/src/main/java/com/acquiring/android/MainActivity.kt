@@ -385,6 +385,7 @@ internal fun MainScreen(
     LaunchedEffect(Unit) { initialFocusRequester.requestFocus() }
     val allSongsStateHolder = rememberSaveableStateHolder()
     val allSongsRuntimeState = rememberAllSongsRuntimeState()
+    var favoritesSortOrder by remember { mutableStateOf(FavoritesSortPrefs.load(context)) }
 
     val harvestService = remember(activeDb, userDb) { HarvestService(activeDb, userDb) }
     val catalogSearchIndex = remember { CatalogSearchIndex() }
@@ -837,7 +838,7 @@ internal fun MainScreen(
                             entry.sectionId.orEmpty(),entry.sectionName ?: "First section")
                     }
                     if (playlistId == PlaylistIds.FAVORITES) {
-                        queued.sortedWith(compareBy({ it.title.lowercase() }, { it.artist.lowercase() }, { it.slug.lowercase() }))
+                        queued.inFavoritesQueueOrder(favoritesSortOrder)
                     } else queued
                 }
                 songQueue.finishPreparation(expected,entries,if(shuffle)null else playlistId,shuffled=shuffle)
@@ -1210,7 +1211,12 @@ internal fun MainScreen(
                         singingCollapseTick++
                         isShowingAuralQuiz = true
                     },
-                    settingsUpdateAvailable = playUpdateStatus == PlayUpdateStatus.UPDATE_AVAILABLE
+                    settingsUpdateAvailable = playUpdateStatus == PlayUpdateStatus.UPDATE_AVAILABLE,
+                    favoritesSortOrder = favoritesSortOrder,
+                    onFavoritesSortOrderChange = { nextOrder ->
+                        favoritesSortOrder = nextOrder
+                        FavoritesSortPrefs.save(context, nextOrder)
+                    }
                 )
                 }
             } else if (isShowingPlayback) {

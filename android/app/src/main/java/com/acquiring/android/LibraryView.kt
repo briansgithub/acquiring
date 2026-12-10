@@ -78,7 +78,9 @@ fun LibraryView(
     settingsUpdateAvailable: Boolean = false,
     onOpenAuralQuiz: () -> Unit = {},
     onPlayPlaylist: (String, Boolean) -> Unit = { _, _ -> },
-    onShuffleExamples: (Int?) -> Unit = {}
+    onShuffleExamples: (Int?) -> Unit = {},
+    favoritesSortOrder: FavoritesSortOrder = FavoritesSortOrder.ALPHABETICAL,
+    onFavoritesSortOrderChange: (FavoritesSortOrder) -> Unit = {}
 ) {
     var searchScope by rememberSaveable { mutableStateOf(LibrarySearchScope.SONGS) }
     var searchFocused by remember { mutableStateOf(false) }
@@ -173,6 +175,8 @@ fun LibraryView(
                     songDao = activeDb.songDao(),
                     onSongClick = onSongClick,
                     onPlayPlaylist = onPlayPlaylist,
+                    favoritesSortOrder = favoritesSortOrder,
+                    onFavoritesSortOrderChange = onFavoritesSortOrderChange,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 )
             }
