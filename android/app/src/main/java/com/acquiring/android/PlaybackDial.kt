@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -65,6 +66,18 @@ internal fun dialFractionForPosition(position: Offset, center: Offset): Float {
         relative <= PLAYBACK_DIAL_SWEEP_ANGLE -> relative / PLAYBACK_DIAL_SWEEP_ANGLE
         relative < 315f -> 1f
         else -> 0f
+    }
+}
+
+internal fun clampedDialFractionForDrag(
+    candidateFraction: Float,
+    previousFraction: Float
+): Float {
+    val delta = candidateFraction - previousFraction
+    return when {
+        delta > 0.5f -> 0f
+        delta < -0.5f -> 1f
+        else -> candidateFraction
     }
 }
 
@@ -162,33 +175,43 @@ internal fun PlaybackDial(
                 )
                 .pointerInput(enabled, valueRange, semanticsSteps, defaultValue) {
                     if (!enabled) return@pointerInput
-                    // DAW-style relative drag: vertical up or horizontal right increases value
-                    // without jumping when a thumb crosses the knob center.
-                    val dragTravelPx = 150.dp.toPx()
                     var dragFraction = 0f
                     var lastEmitted = 0f
-                    detectDragGestures(
-                        onDragStart = {
-                            dragFraction = latestFraction
-                            lastEmitted = latestValue
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaFraction = (dragAmount.x - dragAmount.y) / dragTravelPx
-                            dragFraction = (dragFraction + deltaFraction).coerceIn(0f, 1f)
-                            val raw = valueRange.start + dragFraction * rangeSize
-                            val snapped = snap(raw)
-                            if (snapped != lastEmitted) {
-                                val hitDetent = defaultValue != null &&
-                                    abs(snapped - defaultValue) <= rangeSize * 0.002f &&
-                                    abs(lastEmitted - defaultValue) > rangeSize * 0.002f
-                                val coarseDiscrete = semanticsSteps in 1..12
-                                if (hitDetent || coarseDiscrete) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                lastEmitted = snapped
-                                latestOnValueChange(snapped)
+                    fun emitFraction(targetFraction: Float) {
+                        val raw = valueRange.start + targetFraction * rangeSize
+                        val snapped = snap(raw)
+                        if (snapped != lastEmitted) {
+                            val hitDetent = defaultValue != null &&
+                                abs(snapped - defaultValue) <= rangeSize * 0.002f &&
+                                abs(lastEmitted - defaultValue) > rangeSize * 0.002f
+                            val coarseDiscrete = semanticsSteps in 1..12
+                            if (hitDetent || coarseDiscrete) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
+                            lastEmitted = snapped
+                            latestOnValueChange(snapped)
+                        }
+                    }
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            lastEmitted = latestValue
+                            val dialCenter = Offset(size.width / 2f, size.height / 2f)
+                            if (hypot(position.x - dialCenter.x, position.y - dialCenter.y) >= 1e-3f) {
+                                dragFraction = dialFractionForPosition(position, dialCenter)
+                                emitFraction(dragFraction)
+                            } else {
+                                dragFraction = latestFraction
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            val dialCenter = Offset(size.width / 2f, size.height / 2f)
+                            if (hypot(change.position.x - dialCenter.x, change.position.y - dialCenter.y) < 1e-3f) {
+                                return@detectDragGestures
+                            }
+                            val candidate = dialFractionForPosition(change.position, dialCenter)
+                            dragFraction = clampedDialFractionForDrag(candidate, dragFraction)
+                            emitFraction(dragFraction)
                         }
                     )
                 },
