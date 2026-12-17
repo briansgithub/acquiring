@@ -17,9 +17,14 @@ import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 object DatabaseDownloader {
+
+    /** The installed catalog: SHA-256 of the file as downloaded, and its song count. */
+    data class InstalledCatalog(val snapshotId: String, val songCount: Long)
 
     private const val EXPECTED_BROWSE_SONGS = 40_609L
 
@@ -30,14 +35,18 @@ object DatabaseDownloader {
      * @param userDb ledger home. Manually harvested songs are adopted from the
      *   outgoing catalog before it is replaced; the caller replays them once it
      *   has reopened Room (see HarvestLedger).
+     * @param manifest the channel's catalog-manifest.json, when published. The
+     *   download then comes from its fixed-path URL and must hash to its
+     *   snapshotId; without one the channel catalog.db.gz is used.
      */
     suspend fun downloadAndInstallCatalog(
         context: Context,
         currentDb: AppDatabase? = null,
         userDb: UserDataDatabase? = null,
-        url: String = DEFAULT_CATALOG_URL,
+        manifest: CatalogUpdateChecker.Manifest? = null,
+        url: String = manifest?.downloadUrl ?: DEFAULT_CATALOG_URL,
         onProgress: (String) -> Unit = {}
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
+    ): Result<InstalledCatalog> = withContext(Dispatchers.IO) {
 
         try {
             onProgress("Connecting to catalog download...")
@@ -59,7 +68,15 @@ object DatabaseDownloader {
                 deleteDatabaseFiles(stagedDbFile)
 
                 try {
-                    onProgress("Downloading full library & chords (56.6 MB)...")
+                    val downloadBytes = manifest?.archive?.compressedByteSize ?: contentLength
+                    onProgress(
+                        if (downloadBytes > 0) {
+                            "Downloading full library & chords (${CatalogUpdateChecker.formatMb(downloadBytes)})..."
+                        } else {
+                            "Downloading full library & chords..."
+                        }
+                    )
+                    val rawDigest = MessageDigest.getInstance("SHA-256")
 
                     var lastPercent = -1
                     val countingStream = object : FilterInputStream(body.byteStream()) {
@@ -82,7 +99,7 @@ object DatabaseDownloader {
                     // Stream-decompress directly to stagedDbFile to halve peak flash writes.
                     countingStream.use { rawStream ->
                         GZIPInputStream(rawStream, 16_384).use { gzStream ->
-                            FileOutputStream(stagedDbFile).use { outDbStream ->
+                            DigestOutputStream(FileOutputStream(stagedDbFile), rawDigest).use { outDbStream ->
                                 val buffer = ByteArray(16_384)
                                 while (true) {
                                     currentCoroutineContext().ensureActive()
@@ -94,9 +111,15 @@ object DatabaseDownloader {
                         }
                     }
 
+                    // Hash of the file exactly as published, before any local schema touch-up.
+                    val snapshotId = rawDigest.digest().joinToString("") { "%02x".format(it) }
+                    if (manifest != null && snapshotId != manifest.snapshotId) {
+                        throw IOException("Downloaded catalog does not match the published checksum")
+                    }
+
                     onProgress("Preparing catalog update...")
                     ensureBrowseSchema(stagedDbFile)
-                    validateCatalog(context, stagedDbFile)
+                    val songCount = validateCatalog(context, stagedDbFile)
 
                     // Before the swap, while the outgoing catalog still exists:
                     // it is the only record of songs harvested before the ledger
@@ -111,9 +134,9 @@ object DatabaseDownloader {
                     deleteDatabaseSidecars(targetDbFile)
                     replaceDatabaseAtomically(stagedDbFile, targetDbFile)
 
-                    onProgress("Full library installed! (40,609 songs ready with chords)")
+                    onProgress("Full library installed! (${"%,d".format(songCount)} songs ready with chords)")
 
-                    Result.success(true)
+                    Result.success(InstalledCatalog(snapshotId, songCount))
                 } finally {
                     runCatching { deleteDatabaseFiles(stagedDbFile) }
                 }
@@ -150,7 +173,8 @@ object DatabaseDownloader {
         }
     }
 
-    private fun validateCatalog(context: Context, databaseFile: File) {
+    /** Validates the staged catalog and returns its song count. */
+    private fun validateCatalog(context: Context, databaseFile: File): Long {
         val roomDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
@@ -167,7 +191,7 @@ object DatabaseDownloader {
             roomDatabase.close()
         }
 
-        SQLiteDatabase.openDatabase(
+        val songCount = SQLiteDatabase.openDatabase(
             databaseFile.path,
             null,
             SQLiteDatabase.OPEN_READONLY
@@ -200,8 +224,10 @@ object DatabaseDownloader {
                         "$browseEntries browse rows, $browseEntriesWithChords with chords"
                 )
             }
+            songs
         }
         deleteDatabaseSidecars(databaseFile)
+        return songCount
     }
 
     private fun SQLiteDatabase.queryLong(sql: String): Long =

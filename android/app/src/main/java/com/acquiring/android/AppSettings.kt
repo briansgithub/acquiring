@@ -77,6 +77,8 @@ internal fun AppSettingsScreen(
     onShareAudioDiagnostics: () -> Unit,
     onResetAudioEngine: () -> Unit,
     onBack: () -> Unit,
+    catalogAvailability: String? = null,
+    catalogUpdateAvailable: Boolean = false,
     exampleSongsStatus: String = "",
     exampleSongsDownloading: Boolean = false,
     onDownloadExampleSongs: () -> Unit = {}
@@ -153,13 +155,23 @@ internal fun AppSettingsScreen(
         HelpIndex(onOpenTopic = { openHelpTopicId = it.id })
 
         Divider(modifier = Modifier.padding(vertical = 12.dp))
-        SettingsSectionHeading("Catalog")
+        SettingsSectionHeading(if (catalogUpdateAvailable) "Catalog •" else "Catalog")
         Text(
             text = catalogFreshness,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
+        if (catalogAvailability != null) {
+            Text(
+                text = catalogAvailability,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (catalogUpdateAvailable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("CatalogAvailability")
+            )
+        }
         if (catalogStatus.isNotEmpty()) {
             Text(
                 text = catalogStatus,
@@ -176,7 +188,7 @@ internal fun AppSettingsScreen(
             onClick = onUpdateCatalog,
             modifier = Modifier.semantics { contentDescription = "Update catalog" }
         ) {
-            Text("Update catalog")
+            Text(if (catalogUpdateAvailable) "Download catalog update" else "Update catalog")
         }
 
         SettingsSectionHeading("Example songs")
