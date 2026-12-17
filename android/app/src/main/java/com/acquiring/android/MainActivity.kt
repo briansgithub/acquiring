@@ -232,6 +232,7 @@ internal fun MainScreen(
     var searchArtistQuery by remember { mutableStateOf("") }
     var searchResult by remember { mutableStateOf<String?>(null) }
     var catalogStatus by remember { mutableStateOf("") }
+    var catalogUpdate by remember { mutableStateOf<CatalogUpdateChecker.Status?>(null) }
     var updateStatus by remember { mutableStateOf("") }
     var allSongs by remember { mutableStateOf(listOf<SongBrowseRow>()) }
     var suggestions by remember { mutableStateOf(listOf<SongBrowseRow>()) }
@@ -311,14 +312,20 @@ internal fun MainScreen(
     val downloadCatalog: () -> Unit = {
         scope.launch {
             catalogStatus = "Starting download..."
+            // Prefer the published manifest (fixed-path URL + checksum); fall back
+            // to the channel catalog.db.gz when it is missing or unreachable.
+            val manifest = (catalogUpdate as? CatalogUpdateChecker.Status.Available)?.manifest
+                ?: CatalogUpdateChecker.fetch(context, force = true).getOrNull()
             val result = DatabaseDownloader.downloadAndInstallCatalog(
                 context = context,
                 currentDb = activeDb,
-                userDb = userDb
+                userDb = userDb,
+                manifest = manifest
             ) { catalogStatus = it }
 
             if (result.isSuccess) {
-                CatalogAutoInstall.markRefreshed(context)
+                CatalogAutoInstall.markRefreshed(context, result.getOrNull()?.snapshotId)
+                catalogUpdate = manifest?.let { CatalogUpdateChecker.compare(it, result.getOrNull()?.snapshotId, 0) }
                 // Re-open the replacement catalog after its atomic install.
                 activeDb = Room.databaseBuilder(
                     context.applicationContext,
@@ -360,7 +367,15 @@ internal fun MainScreen(
             catalogAutoInstallStarted = true
             downloadCatalog()
         } else if (songCount > 0) {
+            catalogUpdate = CatalogUpdateChecker.check(context, songCount)
             updateExampleSongs()
+        }
+    }
+    LaunchedEffect(isShowingSettings) {
+        // Opening Settings re-checks; the ETag makes an unchanged manifest a 304.
+        if (isShowingSettings) {
+            val songCount = runCatching { activeDb.songDao().getSongCount() }.getOrDefault(0)
+            if (songCount > 0) catalogUpdate = CatalogUpdateChecker.check(context, songCount, force = true)
         }
     }
     LaunchedEffect(Unit) {
@@ -892,6 +907,8 @@ internal fun MainScreen(
             onDefaultInstrumentChange = AppInstrumentSession::selectAsDefault,
             catalogStatus = catalogStatus,
             catalogFreshness = CatalogAutoInstall.lastRefreshLabel(context),
+            catalogAvailability = CatalogUpdateChecker.availabilityLabel(catalogUpdate),
+            catalogUpdateAvailable = catalogUpdate is CatalogUpdateChecker.Status.Available,
             onUpdateCatalog = downloadCatalog,
             playUpdateStatus = playUpdateStatus,
             onOpenPlayUpdate = {
