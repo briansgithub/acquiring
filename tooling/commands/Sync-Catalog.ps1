@@ -5,10 +5,10 @@
     and links already confirmed dead are skipped before any request is made, and
     the Internet Archive index is only re-pulled once it goes stale.
 
-    Updates the database only, unless -Publish is given.
+    Updates the research database only. To build and publish the app assets
+    use Release-Catalog.ps1 (docs/catalog-release.md).
 
       .\tooling\commands\Sync-Catalog.ps1                 # update the catalog
-      .\tooling\commands\Sync-Catalog.ps1 -Publish        # ...and ship the Android asset
       .\tooling\commands\Sync-Catalog.ps1 -DryRun         # report only, zero requests
       .\tooling\commands\Sync-Catalog.ps1 -ConfirmHooktheoryAuthorization # authorized live run
       .\tooling\commands\Sync-Catalog.ps1 -WithArtistSweep    # add the slow, low-yield channel
@@ -32,7 +32,9 @@ if (-not (Test-Path $catalogRoot)) {
 }
 
 $syncArgs = @('cli/sync-catalog.js', '--cdx-max-age-days', "$CdxMaxAgeDays")
-if ($Publish)         { $syncArgs += '--publish' }
+if ($Publish) {
+    throw 'Sync-Catalog -Publish was replaced by .\tooling\commands\Release-Catalog.ps1 (sync, export, validate, publish and verify in one run). See docs/catalog-release.md.'
+}
 if ($DryRun)          { $syncArgs += '--dry-run' }
 if ($WithArtistSweep) { $syncArgs += '--with-artist-sweep' }
 if ($Resume)          { $syncArgs += '--resume' }
@@ -49,8 +51,8 @@ You can inspect the local plan safely with: .\tooling\commands\Sync-Catalog.ps1 
 
 Write-Host ""
 Write-Host "Syncing catalog: node $($syncArgs -join ' ')" -ForegroundColor Cyan
-if (-not $Publish -and -not $DryRun) {
-    Write-Host "(database only - re-run with -Publish to ship the Android asset)" -ForegroundColor DarkGray
+if (-not $DryRun) {
+    Write-Host "(database only - ship it with .\tooling\commands\Release-Catalog.ps1)" -ForegroundColor DarkGray
 }
 Write-Host ""
 
