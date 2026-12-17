@@ -7,17 +7,17 @@
  * anyone watching). Drop a `.overnight_stop` file in the catalog data dir to
  * halt cleanly between items.
  *
- *   node cli/overnight-run.js --safe            # phases 1-3 + 8 (no artist sweep)
+ *   node cli/overnight-run.js --safe            # discovery + harvest (no artist sweep)
  *   node cli/overnight-run.js --all             # everything incl. artist sweep
  *   node cli/overnight-run.js --dry-run         # plan only, zero requests
- *   node cli/overnight-run.js --with-artist-sweep --publish --drop-dead-rows
+ *
+ * This updates the research catalog only. Building, validating and publishing
+ * the app assets is tooling/commands/Release-Catalog.ps1 (docs/catalog-release.md).
  */
 
 const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
 const { execFileSync } = require('child_process');
-const Database = require('better-sqlite3');
 
 const { openDb, reconcileSong, upsertSong } = require('../lib/db');
 const { dataPath } = require('../lib/paths');
@@ -31,9 +31,6 @@ const { discoverFromMeili } = require('../lib/discover');
 const { detectArtistUrlPattern, sweepArtists } = require('../lib/artistPageDiscover');
 
 const CATALOG_ROOT = path.join(__dirname, '..');
-// android/ is a nested independent repo, absent from any git worktree of this
-// repo — resolve it from the configured data root instead of __dirname.
-const { getAndroidDir } = require('../../../lib/dataRoot');
 const STATE_FILE = dataPath('overnight_run_state.json');
 const STOP_FILE = dataPath('.overnight_stop');
 const LOG_FILE = dataPath('overnight_run.log');
@@ -42,8 +39,6 @@ const ARTIST_FOUND_FILE = path.join(dataPath('.'), 'wayback', 'artist-sweep-foun
 const UNKNOWN_ARTISTS_FILE = path.join(dataPath('.'), 'wayback', 'unknown-artists.json');
 const DEAD_ARTISTS_FILE = path.join(dataPath('.'), 'wayback', 'artist-no-page.json');
 
-const GH_REPO = 'briansgithub/acquiring';
-const GH_TAG = 'v1.0.0-data';
 const PROBE_ARTIST = 'nintendo'; // densest artist in our catalog (466 songs)
 
 function log(msg) {
@@ -58,7 +53,7 @@ function shouldStop() {
 
 function parseArgs(argv) {
   const a = {
-    dryRun: false, artistSweep: false, publish: false, dropDeadRows: false,
+    dryRun: false, artistSweep: false,
     limit: 0, only: null, clearStop: false, freshState: false,
     sync: false, cdxMaxAgeDays: 30, resume: false,
   };
@@ -68,13 +63,14 @@ function parseArgs(argv) {
     else if (f === '--fresh') a.freshState = true;
     else if (f === '--dry-run') a.dryRun = true;
     else if (f === '--with-artist-sweep') a.artistSweep = true;
-    else if (f === '--publish') a.publish = true;
-    else if (f === '--drop-dead-rows') a.dropDeadRows = true;
+    else if (f === '--publish' || f === '--drop-dead-rows') {
+      throw new Error(`${f} was removed: build and publish app assets with tooling/commands/Release-Catalog.ps1`);
+    }
     else if (f === '--limit') a.limit = Number(argv[++i]) || 0;
     else if (f === '--only') a.only = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (f === '--cdx-max-age-days') a.cdxMaxAgeDays = Number(argv[++i]);
-    else if (f === '--safe') { a.publish = true; }
-    else if (f === '--all') { a.artistSweep = true; a.publish = true; }
+    else if (f === '--safe') { /* default phase set; kept for old command lines */ }
+    else if (f === '--all') { a.artistSweep = true; }
     // Routine "is there anything new?" pass: live discovery + harvest only.
     // Excludes the artist sweep (~12k requests for a measured ~47 songs).
     else if (f === '--sync') a.sync = true;
@@ -82,8 +78,6 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(a.cdxMaxAgeDays) || a.cdxMaxAgeDays < 0) a.cdxMaxAgeDays = 30;
 
-  // Built after the loop, not inside it: the phase list depends on --publish,
-  // which may appear either side of --sync on the command line.
   if (a.sync && !a.only) {
     a.only = ['wayback-refresh', 'wayback-ingest'];
     // Opt-in only: ~12k requests for a measured ~47 songs. Without adding the
@@ -92,13 +86,6 @@ function parseArgs(argv) {
       a.only.push('unknown-artists', 'artist-detect', 'artist-sweep');
     }
     a.only.push('meili-refresh', 'meili-harvest', 'verify-final');
-    // Default is database-only. Publishing is opt-in so a routine check never
-    // pushes a ~62MB release asset on its own; when asked for, ship the
-    // dead-row-trimmed asset to match what is already live.
-    if (a.publish) {
-      a.only.push('export-final', 'publish-final');
-      a.dropDeadRows = true;
-    }
   }
   return a;
 }
@@ -284,50 +271,6 @@ function phaseVerify(args) {
   db.close();
   log(`  total=${total} ${JSON.stringify(counts)} mismatches=${mismatchCount}`);
   return { total, counts, mismatchCount };
-}
-
-function phaseExport(args) {
-  if (args.dryRun) { log('  (dry-run) would regenerate catalog.db.gz'); return { dryRun: true }; }
-  const out = execFileSync('node', ['scripts/exportFullHarvestedRoomDatabase.js'], {
-    cwd: CATALOG_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
-  });
-  log(`  ${out.trim().split('\n').slice(-2).join(' | ')}`);
-
-  if (args.dropDeadRows) {
-    const dbPath = path.join(getAndroidDir(), 'catalog.db');
-    const gzPath = `${dbPath}.gz`;
-    const d = new Database(dbPath);
-    const before = d.prepare('SELECT COUNT(*) c FROM songs').get().c;
-    d.prepare('DELETE FROM songs WHERE dataBlob IS NULL').run();
-    const after = d.prepare('SELECT COUNT(*) c FROM songs').get().c;
-    // Sanity-check the app's own download validation before shipping:
-    // songs >= 34101, browseEntries >= 34101, browseEntriesWithChords == browseEntries.
-    const browse = d.prepare('SELECT COUNT(*) c FROM song_browse_entries').get().c;
-    const withChords = d.prepare(`
-      SELECT COUNT(*) c FROM song_browse_entries e
-      INNER JOIN songs s ON s.slug = e.slug WHERE s.dataBlob IS NOT NULL
-    `).get().c;
-    d.exec('VACUUM');
-    d.close();
-    if (after < 34101 || browse < 34101 || withChords !== browse) {
-      throw new Error(`dead-row trim would fail app validation: songs=${after} browse=${browse} withChords=${withChords}`);
-    }
-    fs.writeFileSync(gzPath, zlib.gzipSync(fs.readFileSync(dbPath), { level: 9 }));
-    log(`  dropped ${before - after} dead rows; re-gzipped (songs=${after}, browse=${browse})`);
-  }
-  return { ok: true };
-}
-
-function phasePublish(args) {
-  if (!args.publish) { log('  publish not authorized for this run — skipping'); return { skipped: true }; }
-  if (args.dryRun) { log('  (dry-run) would upload catalog.db.gz'); return { dryRun: true }; }
-  const assetPath = path.join(getAndroidDir(), 'catalog.db.gz');
-  if (!fs.existsSync(assetPath)) throw new Error(`missing asset ${assetPath}`);
-  const sizeMb = (fs.statSync(assetPath).size / (1024 * 1024)).toFixed(1);
-  log(`  uploading ${sizeMb} MB to ${GH_REPO}@${GH_TAG}`);
-  execFileSync('gh', ['release', 'upload', GH_TAG, assetPath, '--repo', GH_REPO, '--clobber'], { encoding: 'utf8' });
-  log('  publish ok');
-  return { sizeMb };
 }
 
 /**
@@ -581,8 +524,6 @@ async function main() {
   await phase(state, 'wayback-ingest', args, () => phaseWaybackIngest(args));
   await phase(state, 'wayback-harvest', args, () => phaseHarvest(args, 'wayback'));
   await phase(state, 'verify-1', args, () => phaseVerify(args));
-  await phase(state, 'export-1', args, () => phaseExport(args));
-  await phase(state, 'publish-1', args, () => phasePublish(args));
 
   if (args.artistSweep) {
     await phase(state, 'unknown-artists', args, () => phaseUnknownArtists(args));
@@ -590,15 +531,11 @@ async function main() {
     await phase(state, 'artist-sweep', args, () => phaseArtistSweep(args, state));
     await phase(state, 'artist-harvest', args, () => phaseHarvest(args, 'artist-page'));
     await phase(state, 'verify-2', args, () => phaseVerify(args));
-    await phase(state, 'export-2', args, () => phaseExport(args));
-    await phase(state, 'publish-2', args, () => phasePublish(args));
   }
 
   await phase(state, 'meili-refresh', args, () => phaseMeiliRefresh(args));
   await phase(state, 'meili-harvest', args, () => phaseHarvest(args, 'meili-refresh'));
   await phase(state, 'verify-final', args, () => phaseVerify(args));
-  await phase(state, 'export-final', args, () => phaseExport(args));
-  await phase(state, 'publish-final', args, () => phasePublish(args));
 
   const summary = Object.entries(state.data.phases)
     .map(([k, v]) => `${k}=${v.status}`).join(' ');

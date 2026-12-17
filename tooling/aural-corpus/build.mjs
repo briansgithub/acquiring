@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hash, hashFile, stableJson, NORMALIZER_VERSION } from './common.mjs';
+import { hash, hashFile, renameWithRetry, stableJson, NORMALIZER_VERSION } from './common.mjs';
 import { updateNormalizedCache, readNormalizedCache } from './source.mjs';
 import { exportAnalysis, exportRuntime, familyMapping } from './export.mjs';
 import { loadPopularityArtifact } from './popularity-cli.mjs';
@@ -80,7 +80,7 @@ export async function buildCorpus(options) {
   const manifest = { schemaVersion: 1, snapshotId, buildVersion: BUILD_VERSION, sourceHash: source.sourceHash,
     files: Object.fromEntries(['analysis.db', 'runtime.db', 'report.json'].map(name => [name, hashFile(path.join(stage, name))])) };
   fs.writeFileSync(path.join(stage, 'manifest.json'), stableJson(manifest));
-  fs.renameSync(stage, destination);
+  renameWithRetry(stage, destination);
   publishPointer(options.output, snapshotId, options.limit);
   return { snapshotId, destination, analysis, runtime, coverage: observedCoverage, sourceStats: source.stats,
     elapsedMs: Math.round(performance.now() - started), peakRssBytes: process.resourceUsage().maxRSS * 1024 };

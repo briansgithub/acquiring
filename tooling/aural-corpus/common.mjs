@@ -35,3 +35,14 @@ export function transaction(db, fn) {
   try { const result = fn(); db.exec('COMMIT'); return result; }
   catch (error) { db.exec('ROLLBACK'); throw error; }
 }
+const TRANSIENT_RENAME_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
+/** Windows antivirus and indexers briefly hold freshly written files open; retry the rename before failing. */
+export function renameWithRetry(from, to, { attempts = 20, delayMs = 500 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try { fs.renameSync(from, to); return attempt; }
+    catch (error) {
+      if (attempt >= attempts || !TRANSIENT_RENAME_ERRORS.has(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+    }
+  }
+}

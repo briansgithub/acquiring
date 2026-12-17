@@ -24,9 +24,9 @@ Music-theory parity is specified by `contracts/fixtures/corpus_parity.json`. The
 
 ## Data flow
 
-1. Catalog tooling under `tooling/_Research_testing/hooktheory_catalog/` builds the mobile SQLite artifact from harvested data.
-2. The exporter applies the canonical catalog schema and produces `catalog.db.gz` as a GitHub release artifact.
-3. Mobile clients download to a staging location, validate the contract, and atomically replace the live catalog.
+1. Catalog tooling under `tooling/_Research_testing/hooktheory_catalog/` harvests into the research catalog.
+2. `tooling/commands/Release-Catalog.ps1` ([runbook](./catalog-release.md)) exports the canonical schema-v3 `catalog.db.gz`, validates and diffs it, writes `catalog-manifest.json`, rebuilds the Aural bundle and PWA chunks, and publishes them as fixed-path GitHub releases before advancing the `v1.0.0-data` channel.
+3. Clients read the channel manifest, download to a staging location, validate the contract and checksum, and atomically replace the live catalog.
 4. User data remains in a separate platform-owned store.
 
 ## Releases

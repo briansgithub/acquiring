@@ -22,6 +22,10 @@ const CATALOG_ROOT = path.join(__dirname, '..');
 // worktrees of this repo, which is how the overnight export/publish failed.
 const { getAndroidDir } = require('../../../lib/dataRoot');
 const MANIFEST_FILE = path.join(dataPath('.'), 'song_buckets_manifest.json');
+// The shipped floor is the one every client enforces; read it from the shared
+// contract so the exporter can never pass an asset the apps would reject.
+const CATALOG_CONTRACT = require('../../../../contracts/catalog/contract.json');
+const EXPECTED_FLOOR = CATALOG_CONTRACT.minimumBrowseRows;
 
 const BUCKET_MEANINGS = {
   playable: 'Verified real chord data in the playback cache. This is what ships to the app (melody may or may not be present — see hasMelody per song; ~1,339 known chord-only entries are genuinely melody-less upstream, not broken).',
@@ -82,7 +86,6 @@ function rebuildAsset() {
     INNER JOIN songs s ON s.slug = e.slug WHERE s.dataBlob IS NOT NULL
   `).get().c;
 
-  const EXPECTED_FLOOR = 40609;
   if (after < EXPECTED_FLOOR || browse < EXPECTED_FLOOR || withChords !== browse) {
     d.close();
     throw new Error(
@@ -122,4 +125,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, BUCKET_MEANINGS };
+module.exports = { main, writeManifest, rebuildAsset, BUCKET_MEANINGS, EXPECTED_FLOOR };

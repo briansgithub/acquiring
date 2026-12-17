@@ -7,11 +7,11 @@ Run from `tooling/_Research_testing/hooktheory_catalog/` unless noted. Root shim
 | Command | What it does |
 |---------|----------------|
 | `$env:HOOKTHEORY_CATALOG_AUTHORIZED='1'; node cli/sync-catalog.js` | Find + add songs after written Hooktheory authorization; DB only |
-| `node cli/sync-catalog.js --publish` | ...and rebuild + upload the Android release asset |
+| `.\tooling\commands\Release-Catalog.ps1` (repo root) | Sync, export, validate, rebuild Aural + PWA, publish, verify — the whole release ([runbook](../../../docs/catalog-release.md)) |
 | `node cli/sync-catalog.js --dry-run` | Report what it would do; zero requests |
 | `node cli/sync-catalog.js --cdx-max-age-days 7` | Re-pull the archive index if older than 7d (default 30) |
 | `node cli/sync-catalog.js --with-artist-sweep` | Add the artist-page channel (~12k requests, ~47 songs — rarely worth it) |
-| `.\tooling\commands\Sync-Catalog.ps1` (repo root) | Same, from PowerShell (`-Publish`, `-DryRun`, `-CdxMaxAgeDays`) |
+| `.\tooling\commands\Sync-Catalog.ps1` (repo root) | Same, from PowerShell (`-DryRun`, `-CdxMaxAgeDays`) |
 
 Re-running is cheap: already-playable songs and links confirmed dead are
 skipped before any request. Dead links are never re-checked. Only one sync runs

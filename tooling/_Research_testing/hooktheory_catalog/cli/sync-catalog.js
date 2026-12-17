@@ -15,7 +15,7 @@
  * So a second run immediately after a first does almost no network work.
  *
  *   node cli/sync-catalog.js                  # update the database only
- *   node cli/sync-catalog.js --publish        # ...and ship the Android asset
+ *   (publishing: tooling/commands/Release-Catalog.ps1, docs/catalog-release.md)
  *   node cli/sync-catalog.js --dry-run        # report only, zero requests
  *   node cli/sync-catalog.js --with-artist-sweep   # add the slow, low-yield channel
  *   node cli/sync-catalog.js --cdx-max-age-days 7  # re-pull the archive sooner
@@ -36,7 +36,7 @@ function hasAuthorization(argv = process.argv.slice(2), env = process.env) {
 }
 
 if (require.main === module) {
-  // --sync selects the live-discovery phases and keeps publishing opt-in;
+  // --sync selects the live-discovery phases;
   // everything else the user typed is passed straight through.
   if (!process.argv.includes('--sync')) process.argv.push('--sync');
 

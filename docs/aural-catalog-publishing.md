@@ -64,11 +64,13 @@ and reopen afterward; playlists, quiz progress and user preferences are retained
 - Pixel 7a `3C081JEHN14930` disconnected during publication preparation.
   Device verification was completed after reconnecting, as recorded below.
 
-To reproduce assets, run `node tooling/aural-corpus/prepare-delivery.mjs
-<catalog.db.json> <popularity.db> <evidence.db> <new-output-directory>
-<release-tag>`, then `verifyDelivery` before uploading. Publish as a draft,
-verify server digests, publish the immutable bundle, and only then advance the
-channel manifest. Existing output files are deliberately not overwritten.
+Every song-catalog release now rebuilds and publishes the Aural bundle with
+the same draft, digest-check, publish, then advance-the-channel order:
+`tooling/commands/Release-Catalog.ps1`, see
+[catalog-release.md](catalog-release.md). By hand, the delivery step is
+`node tooling/aural-corpus/prepare-delivery.mjs <catalog.db.json>
+<popularity.db> <evidence.db> <new-output-directory> <release-tag>`, followed by
+`verifyDelivery`. Existing output files are deliberately not overwritten.
 
 ## Pixel verification — 2026-10-02
 

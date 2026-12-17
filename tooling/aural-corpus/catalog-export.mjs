@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { catalogRanges, discoverPatterns } from './miner.mjs';
 import { CATALOG_VERSION, baseScore, startingRomanGroup } from './catalog.mjs';
 import { LOOP_REDUCTION_VERSION, reducedCatalogRanges } from './loop-reduction.mjs';
-import { hash, hashFile, openDatabase, stableJson, transaction, NORMALIZER_VERSION } from './common.mjs';
+import { hash, hashFile, openDatabase, renameWithRetry, stableJson, transaction, NORMALIZER_VERSION } from './common.mjs';
 import { readNormalizedCache, catalogSongs } from './source.mjs';
 
 /** A linear-size on-device suffix catalog. Sections and runs are stored once;
@@ -90,7 +90,7 @@ export async function buildCatalog({ normalizedFile, catalog, output }) {
   const index = discoverPatterns(normalized.runs, { normalizationVersion: NORMALIZER_VERSION });
   const stage = destination + '.' + process.pid + '.tmp';
   const result = exportCatalog({ file: stage, index, songs, normalizedFile, snapshotId });
-  const checksum = hashFile(stage); fs.renameSync(stage, destination);
+  const checksum = hashFile(stage); renameWithRetry(stage, destination);
   const manifest = { snapshotId, file: path.basename(destination), checksum, ...result, elapsedMs: Math.round(performance.now() - started) };
   fs.writeFileSync(destination + '.json', stableJson(manifest));
   fs.writeFileSync(path.join(output, 'latest.json.tmp'), stableJson(manifest));

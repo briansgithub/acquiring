@@ -37,6 +37,7 @@ Master map of repo documentation. **Read the linked file when your task matches 
 | [data-root.md](data-root.md) | You need to understand the **Modular Data Root**, compatibility names, or how conflicts between old and new data directories are handled. |
 | [DATA_FIELDS.md](../tooling/_Research_testing/hooktheory_catalog/DATA_FIELDS.md) | You need to know the schema of the **`hooktheory_catalog.db`** SQLite database. |
 | [USAGE.md](../tooling/_Research_testing/hooktheory_catalog/USAGE.md) | You need to use the catalog CLI to discover, enrich, or update the database, run the daily sync, or drive a one-off full recovery run. |
+| [catalog-release.md](./catalog-release.md) | You are **releasing an updated song database** (and the Aural bundle and PWA chunks): `Release-Catalog.ps1` setup on machine1, dry run, resume, rollback, `catalog-manifest.json`. |
 
 ---
 
@@ -71,6 +72,9 @@ Task involves the native iOS port?
 
 Task involves modularizing data vs code / gitignore / portable data bundle?
   → HANDOFF.md (repo root)
+
+Task involves releasing / publishing an updated song database?
+  → catalog-release.md
 
 Task involves catalog / complexity DB / daemon / TheoryTab inventory?
   → tooling/_Research_testing/hooktheory_catalog/USAGE.md

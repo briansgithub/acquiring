@@ -48,7 +48,6 @@ like — from the repo root, `.\tooling\commands\Sync-Catalog.ps1` does the same
 
 ```bash
 node cli/sync-catalog.js                    # update the database only
-node cli/sync-catalog.js --publish          # ...and ship the Android asset
 node cli/sync-catalog.js --dry-run          # report only, zero requests
 node cli/sync-catalog.js --with-artist-sweep   # add the slow, low-yield channel
 node cli/sync-catalog.js --cdx-max-age-days 7  # re-pull the archive index sooner
@@ -97,10 +96,10 @@ different unambiguous URL from live discovery or the archive clears the stale
 The artist-page sweep is **excluded by default**: measured ~12k requests for
 ~47 songs, roughly 20× worse per request than Wayback.
 
-Publishing is opt-in so a routine check never pushes a ~62 MB release asset on
-its own. With `--publish` it rebuilds via `scripts/drop-dead-rows-and-rebuild.js`
-(which drops unloadable rows and validates against the app's own download
-check) and uploads to the GitHub release.
+The sync only updates the research catalog. Building, validating and
+publishing the app assets (song catalog, Aural bundle, PWA chunks) is one
+separate command, `.\tooling\commands\Release-Catalog.ps1`, which runs this
+sync as its first step. See [docs/catalog-release.md](../../../docs/catalog-release.md).
 
 Each channel run is recorded in `discovery_runs`; `node cli/status.js` prints
 the latest per channel so a channel that has silently stopped finding anything
@@ -133,8 +132,7 @@ before it could be deleted upstream. Daily caps that at 24h; at the measured
 is harvested the risk is gone permanently, because the chord data is local.
 
 The task does **not** publish. The catalog stays current automatically; shipping
-the ~62 MB Android asset stays a deliberate
-`.\tooling\commands\Sync-Catalog.ps1 -Publish`.
+it stays a deliberate `.\tooling\commands\Release-Catalog.ps1`.
 
 ### Have we got everything? (`cli/coverage.js`)
 
@@ -190,7 +188,7 @@ other's progress silently rather than failing loudly.
 **Always resume, never `--fresh`.** The supervisor passes `--resume` so the phase
 ledger is continued. `--fresh` deletes the ledger — correct exactly once, when a
 *previous completed* run has left every phase `done` and would otherwise skip
-straight past export/publish. Using it on a restart discards the artist sweep's
+straight past every phase. Using it on a restart discards the artist sweep's
 `progressIndex` and re-walks thousands of already-visited artists.
 
 **Extra phases** the recovery path runs that the sync does not:

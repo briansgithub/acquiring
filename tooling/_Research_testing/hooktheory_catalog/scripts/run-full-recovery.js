@@ -5,8 +5,8 @@
  * alone for as long as it takes:
  *
  *   - attempt 1 passes --fresh, because the previous run left every phase
- *     marked `done`; without it the export/publish phases would be skipped and
- *     nothing would ever ship.
+ *     marked `done`; without it every phase would be skipped and nothing new
+ *     would be discovered. Shipping the result is Release-Catalog.ps1.
  *   - retries deliberately omit --fresh so they RESUME the phase ledger. A
  *     --fresh retry loop would reset progress forever and never finish.
  *   - --resume suppresses that first --fresh, for picking a run back up after
@@ -33,7 +33,7 @@ const SUPERVISOR_LOG = dataPath('full_recovery_supervisor.log');
 const MAX_ATTEMPTS = Number(process.env.RECOVERY_MAX_ATTEMPTS || 20);
 const BACKOFF_MS = Number(process.env.RECOVERY_BACKOFF_MS || 60_000);
 
-const BASE_ARGS = ['--with-artist-sweep', '--publish', '--drop-dead-rows'];
+const BASE_ARGS = ['--with-artist-sweep'];
 const RESUME = process.argv.slice(2).includes('--resume');
 
 function log(msg) {
