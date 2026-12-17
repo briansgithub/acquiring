@@ -53,6 +53,7 @@ export const DEFAULT_CONFIG = {
     catalogDir: 'aural-catalog-v3',
     popularityDb: null,
     heapMb: 8192,
+    minFreeRamGb: 8,
   },
   // { baseUrl, uploadCommand: [...], sourcesUploadCommand: [...] } with {dir} {kind} {snapshot} {file} placeholders.
   pwa: { host: null },
@@ -195,7 +196,12 @@ async function stagePreflight(ctx, log, logFile) {
     }
   }
   log(`node ${process.version}, ${python}, gh user ${ghUser || '(dry run: not checked)'}, ssid ${ssid || '(none)'}`);
-  return { node: process.version, python, ghUser, ssid, freeGb, dataRoot: ctx.paths.dataRoot };
+  // The Aural build peaks above 5 GB of private memory; without that much free RAM it pages for hours.
+  const freeRamGb = Math.floor(os.freemem() / 1024 ** 3);
+  if (freeRamGb < ctx.config.aural.minFreeRamGb) {
+    log(`WARNING: only ${freeRamGb} GB of RAM free; the Aural build wants ${ctx.config.aural.minFreeRamGb} GB and will be very slow. Close other programs, or run on machine1.`);
+  }
+  return { node: process.version, python, ghUser, ssid, freeGb, freeRamGb, dataRoot: ctx.paths.dataRoot };
 }
 
 async function currentSsid(logFile) {

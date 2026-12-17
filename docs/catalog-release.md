@@ -79,6 +79,7 @@ A run on the hotspot SSID in `blockedSsids` stops before uploading anything. Swi
 | `maxShrinkFraction` | 0.005 | Largest allowed song-count drop without `-AllowShrink` |
 | `aural.normalizedFile`, `aural.corpusDir`, `aural.catalogDir` | `release/aural-normalized.db`, `aural-corpus`, `aural-catalog-v3` | Aural build inputs and outputs, relative to the data root. The normalized cache belongs to the release: its scope records this data root's absolute paths, so the first run on a machine rescans every section (an older cache from another path is refused by `build.mjs`) |
 | `aural.popularityDb` | published overlay | Use a different popularity overlay |
+| `aural.minFreeRamGb` | 8 | Preflight warns below this much free RAM. The Aural build peaks above 5 GB; on a 16 GB PC with a normal desktop load it pages and takes hours (BigBoy's first dry run: about 2 h for the analysis snapshot alone) |
 | `pwa.host` | `null` | `{ "baseUrl": "https://…", "uploadCommand": ["rclone","copy","{dir}","r2:bucket/{kind}/{snapshot}"], "sourcesUploadCommand": [...] }` |
 | `alertScript` | `system-scripts\shared\notify\agent-alert.ps1` if present | Push alert when a run finishes |
 
