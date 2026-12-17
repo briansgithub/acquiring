@@ -193,12 +193,21 @@ public struct DefaultCatalogMaintenanceService: CatalogMaintenanceService, Senda
                 do {
                     try fileManager.createDirectory(at: configuration.directoryURL, withIntermediateDirectories: true)
                     continuation.yield(.connecting)
-                    let (temporaryURL, response) = try await fetchArchive(configuration.downloadURL)
+                    // With a published manifest, download its fixed-path archive
+                    // (a release landing mid-download cannot mix snapshots) and
+                    // require its checksum; otherwise use the channel archive.
+                    let manifest = await assetMetadata.releaseManifest()
+                    let (temporaryURL, response) = try await fetchArchive(manifest?.downloadURL ?? configuration.downloadURL)
                     try Task.checkCancellation()
                     guard let response = response as? HTTPURLResponse else { throw CatalogError.emptyResponse }
                     guard (200..<300).contains(response.statusCode) else { throw CatalogError.http(response.statusCode) }
                     let attributes = try fileManager.attributesOfItem(atPath: temporaryURL.path)
                     guard (attributes[.size] as? NSNumber)?.intValue ?? 0 > 0 else { throw CatalogError.emptyResponse }
+                    if let manifest,
+                       try CatalogReleaseManifest.sha256Hex(of: temporaryURL) != manifest.compressedChecksum {
+                        try? fileManager.removeItem(at: temporaryURL)
+                        throw CatalogError.integrity("the download does not match the published checksum")
+                    }
                     continuation.yield(.downloading(fraction: 1))
                     try? fileManager.removeItem(at: archiveURL)
                     try fileManager.moveItem(at: temporaryURL, to: archiveURL)
@@ -239,7 +248,7 @@ public struct DefaultCatalogMaintenanceService: CatalogMaintenanceService, Senda
                     // A sidecar write failure must not turn a usable catalog into
                     // a failed operation; the tracker clears the old receipt first.
                     try? await assetMetadata.recordInstalledAsset(
-                        CatalogAssetIdentity(response: response)
+                        manifest.map(CatalogAssetIdentity.init(manifest:)) ?? CatalogAssetIdentity(response: response)
                     )
                     // Rebuild manual harvests the new catalog does not carry.
                     // Skipping this is survivable: prepare() replays on the next

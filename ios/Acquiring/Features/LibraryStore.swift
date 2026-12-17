@@ -515,7 +515,10 @@ final class LibraryStore {
                 let formattedSize = metadata.byteCount.map {
                     ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
                 } ?? "Unknown size"
-                downloadInfo = .content(CatalogDownloadInfo(formattedSize: formattedSize, songCount: songCount))
+                downloadInfo = .content(CatalogDownloadInfo(
+                    formattedSize: formattedSize,
+                    songCount: metadata.songCount ?? songCount
+                ))
             } catch {
                 downloadInfo = .failure(error.localizedDescription)
             }

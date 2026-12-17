@@ -796,6 +796,143 @@ final class CatalogRecoveryTests: XCTestCase {
         XCTAssertEqual(identityAfterFailure, priorIdentity)
     }
 
+    // MARK: release manifest
+
+    private func manifestData(
+        snapshotId: String,
+        compressedChecksum: String,
+        songCount: Int = 3,
+        downloadURL: String = "https://stub.invalid/catalog-x/catalog.db.gz"
+    ) -> Data {
+        Data("""
+        {"schemaVersion":3,"snapshotId":"\(snapshotId)","releaseTag":"catalog-x","songCount":\(songCount),
+         "browseRows":\(songCount),"downloadUrl":"\(downloadURL)","generatedAt":"2026-12-18T00:00:00Z",
+         "files":[{"name":"catalog.db","byteSize":4096,"checksum":"\(snapshotId)",
+                   "compressedByteSize":2048,"compressedChecksum":"\(compressedChecksum)"}]}
+        """.utf8)
+    }
+
+    private func manifestTracker(configuration: CatalogConfiguration, data: Data, status: Int = 200) -> CatalogAssetMetadataTracker {
+        CatalogAssetMetadataTracker(
+            configuration: configuration,
+            fetchResponse: { _ in throw CatalogError.http(599) },
+            fetchData: { request in
+                (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+        )
+    }
+
+    func testReleaseManifestDecodingRejectsUntrustedFields() throws {
+        let good = String(repeating: "a", count: 64)
+        let manifest = try CatalogReleaseManifest.decode(manifestData(snapshotId: good, compressedChecksum: good))
+        XCTAssertEqual(manifest.songCount, 3)
+        XCTAssertEqual(manifest.compressedByteSize, 2048)
+        XCTAssertEqual(manifest.downloadURL?.lastPathComponent, "catalog.db.gz")
+        XCTAssertThrowsError(try CatalogReleaseManifest.decode(manifestData(snapshotId: "XYZ", compressedChecksum: good)))
+        XCTAssertThrowsError(try CatalogReleaseManifest.decode(manifestData(snapshotId: good, compressedChecksum: "nope")))
+        XCTAssertThrowsError(try CatalogReleaseManifest.decode(manifestData(snapshotId: good, compressedChecksum: good, songCount: 0)))
+        XCTAssertThrowsError(try CatalogReleaseManifest.decode(
+            manifestData(snapshotId: good, compressedChecksum: good, downloadURL: "http://insecure/catalog.db.gz")
+        ))
+        XCTAssertEqual(
+            CatalogReleaseManifest.channelURL(for: URL(string: "https://h/o/r/releases/download/v1.0.0-data/catalog.db.gz")!).absoluteString,
+            "https://h/o/r/releases/download/v1.0.0-data/catalog-manifest.json"
+        )
+    }
+
+    func testSnapshotIdentityDecidesOverHeaders() {
+        let a = CatalogAssetIdentity(eTag: "\"same\"", lastModified: nil, contentLength: 1, snapshotId: String(repeating: "a", count: 64))
+        let b = CatalogAssetIdentity(eTag: "\"same\"", lastModified: nil, contentLength: 1, snapshotId: String(repeating: "b", count: 64))
+        XCTAssertEqual(a.matches(b), false)
+        XCTAssertEqual(a.matches(a), true)
+        // A receipt recorded before snapshots were tracked cannot be compared with a manifest identity.
+        let legacy = CatalogAssetIdentity(eTag: "\"old\"", lastModified: nil, contentLength: 1)
+        let manifestOnly = CatalogAssetIdentity(eTag: nil, lastModified: nil, contentLength: 1, snapshotId: String(repeating: "a", count: 64))
+        XCTAssertNil(legacy.matches(manifestOnly))
+        // Receipts written by older builds still decode.
+        let decoded = try? JSONDecoder().decode(CatalogAssetIdentity.self, from: Data(#"{"eTag":"\"x\"","contentLength":5}"#.utf8))
+        XCTAssertEqual(decoded, CatalogAssetIdentity(eTag: "\"x\"", lastModified: nil, contentLength: 5))
+    }
+
+    func testRemoteAssetPrefersTheManifestAndFallsBackToHead() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = makeConfiguration(directory: directory)
+        let snapshot = String(repeating: "c", count: 64)
+        let tracker = manifestTracker(
+            configuration: configuration,
+            data: manifestData(snapshotId: snapshot, compressedChecksum: snapshot, songCount: 41_234)
+        )
+        let remote = try await tracker.remoteAsset()
+        XCTAssertEqual(remote.identity?.snapshotId, snapshot)
+        XCTAssertEqual(remote.byteCount, 2048)
+        XCTAssertEqual(remote.songCount, 41_234)
+
+        let missing = manifestTracker(configuration: configuration, data: Data(), status: 404)
+        do {
+            _ = try await missing.remoteAsset()
+            XCTFail("Expected the HEAD fallback to run")
+        } catch {
+            XCTAssertEqual(error as? CatalogError, .http(599))
+        }
+    }
+
+    func testInstallRequiresTheManifestChecksumAndRecordsItsSnapshot() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try seedCatalog(at: directory.appending(path: "catalog.db"), slugs: ["original-a", "original-b"])
+        let payloadDirectory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: payloadDirectory) }
+        let payloadURL = payloadDirectory.appending(path: "payload.db")
+        try seedCatalog(at: payloadURL, slugs: ["installed-a", "installed-b", "installed-c"])
+
+        let configuration = makeConfiguration(directory: directory)
+        let coordinator = CatalogCoordinator(configuration: configuration)
+        try await coordinator.prepare()
+        let snapshot = String(repeating: "d", count: 64)
+        let fetched = OperationLog()
+        let fetch: CatalogArchiveFetch = { url in
+            fetched.append(url.absoluteString)
+            return try await fileArchiveFetch(payloadURL: payloadURL)(url)
+        }
+
+        let mismatched = DefaultCatalogMaintenanceService(
+            coordinator: coordinator,
+            configuration: configuration,
+            assetMetadata: manifestTracker(
+                configuration: configuration,
+                data: manifestData(snapshotId: snapshot, compressedChecksum: String(repeating: "e", count: 64))
+            ),
+            fetchArchive: fetch
+        )
+        do {
+            for try await _ in mismatched.downloadAndInstall().events {}
+            XCTFail("Expected the checksum mismatch to stop the install")
+        } catch {
+            guard case .integrity = error as? CatalogError else { return XCTFail("Unexpected error \(error)") }
+        }
+        let countAfterMismatch = try await coordinator.songCount()
+        XCTAssertEqual(countAfterMismatch, 2)
+        XCTAssertEqual(fetched.entries, ["https://stub.invalid/catalog-x/catalog.db.gz"], "downloads come from the manifest's fixed-path URL")
+        assertNoStagingArtifacts(in: directory)
+
+        let tracker = manifestTracker(
+            configuration: configuration,
+            data: manifestData(snapshotId: snapshot, compressedChecksum: try CatalogReleaseManifest.sha256Hex(of: payloadURL))
+        )
+        let matching = DefaultCatalogMaintenanceService(
+            coordinator: coordinator,
+            configuration: configuration,
+            assetMetadata: tracker,
+            fetchArchive: fetch
+        )
+        for try await _ in matching.downloadAndInstall().events {}
+        let countAfterInstall = try await coordinator.songCount()
+        XCTAssertEqual(countAfterInstall, 3)
+        let recorded = await tracker.installedAssetIdentity()
+        XCTAssertEqual(recorded?.snapshotId, snapshot)
+    }
+
     func testCancelledInstallLeavesLiveQueryableAndCleansArtifacts() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
