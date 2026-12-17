@@ -46,7 +46,9 @@ export const DEFAULT_CONFIG = {
   keepOutRuns: 3,
   keepResearchBackups: 5,
   aural: {
-    normalizedFile: 'aural-corpus/normalized-mode-v2.db',
+    // Release-owned cache. Its scope records this data root's absolute paths, so a cache built
+    // elsewhere is never reused; the first run on a machine rescans every section.
+    normalizedFile: 'release/aural-normalized.db',
     corpusDir: 'aural-corpus',
     catalogDir: 'aural-catalog-v3',
     popularityDb: null,
@@ -320,7 +322,8 @@ async function resolvePopularity(ctx, log, channelAural) {
 
 async function stageAural(ctx, log, logFile) {
   const aural = ctx.config.aural;
-  const songDb = ctx.result('export').dbPath;
+  // The Aural tools read song identity from the research catalog, as the published bundles did.
+  const songDb = path.join(ctx.paths.catalogDir, 'hooktheory_catalog.db');
   const normalizedFile = resolveData(ctx, aural.normalizedFile);
   const corpusDir = resolveData(ctx, aural.corpusDir);
   const catalogDir = resolveData(ctx, aural.catalogDir);

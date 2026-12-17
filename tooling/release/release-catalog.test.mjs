@@ -144,7 +144,7 @@ test('argument parsing and config defaults', () => {
   const config = loadConfig(file);
   assert.equal(config.hooktheoryAuthorized, true);
   assert.equal(config.aural.heapMb, 4096);
-  assert.equal(config.aural.normalizedFile, 'aural-corpus/normalized-mode-v2.db');
+  assert.equal(config.aural.normalizedFile, 'release/aural-normalized.db');
   assert.equal(config.channelTag, 'v1.0.0-data');
 });
 
