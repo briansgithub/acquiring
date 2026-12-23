@@ -2,10 +2,12 @@ package com.acquiring.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,68 +107,169 @@ class MicrophonePitchTracker(
             return
         }
 
-        val recorder: AudioRecord
-        try {
+        val audioManager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        var activeRecorder: AudioRecord? = null
+        var scoClaimed = false
+
+        fun releaseRecorder(rec: AudioRecord?) {
+            if (rec == null) return
+            try {
+                if (rec.state == AudioRecord.STATE_INITIALIZED) rec.stop()
+            } catch (_: Exception) {
+            }
+            rec.release()
+        }
+
+        fun clearSco() {
+            if (scoClaimed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    audioManager?.clearCommunicationDevice()
+                } catch (_: Exception) {
+                }
+            }
+            scoClaimed = false
+        }
+
+        fun openBuiltInRecorder(): Pair<AudioRecord, String> {
             // UNPROCESSED gives the rawest signal, but the constructor succeeds on devices
             // that do not actually support it and quietly hands back processed audio, so the
             // platform capability flag is what decides whether it is worth asking for.
-            val unprocessedSupported = context?.let {
-                (it.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
-                    ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-            } ?: true
+            val unprocessedSupported = audioManager
+                ?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
 
             val opened = (if (unprocessedSupported) {
                 createAudioRecord(
                     MediaRecorder.AudioSource.UNPROCESSED,
                     minBufferSize,
                     analysisHopSize
-                )
-                    ?.let { it to "UNPROCESSED" }
+                )?.let { it to "UNPROCESSED" }
             } else null)
                 ?: createAudioRecord(
                     MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     minBufferSize,
                     analysisHopSize
-                )
-                    ?.let { it to "VOICE_RECOGNITION" }
+                )?.let { it to "VOICE_RECOGNITION" }
                 ?: createAudioRecord(
                     MediaRecorder.AudioSource.MIC,
                     minBufferSize,
                     analysisHopSize
-                )
-                    ?.let { it to "MIC" }
+                )?.let { it to "MIC" }
                 ?: throw IllegalStateException("Could not initialize AudioRecord")
 
-            recorder = opened.first
-            // Diagnostic only: which source the device actually granted, and at what
-            // analysis size. Nothing acts on it, and interpolating it costs a string
-            // per capture start, so it is a debug build's concern alone.
+            val builtInInput = audioManager
+                ?.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+            if (builtInInput != null) {
+                opened.first.setPreferredDevice(builtInInput)
+            }
+            return opened
+        }
+
+        fun tryOpenBluetoothScoRecorder(): Pair<AudioRecord, String>? {
+            if (audioManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                return null
+            }
+            val mode = audioManager.mode
+            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
+                return null
+            }
+            val commDevices = audioManager.availableCommunicationDevices
+            val commChoice = BluetoothScoMicPolicy.selectPreferredSco(
+                commDevices.map {
+                    AudioInputCandidate(
+                        id = it.id,
+                        productName = it.productName?.toString().orEmpty(),
+                        isBluetoothSco = it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    )
+                }
+            ) ?: return null
+            val scoOut = commDevices.firstOrNull { it.id == commChoice.id } ?: return null
+            val inputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+            val inputChoice = BluetoothScoMicPolicy.selectPreferredSco(
+                inputDevices.map {
+                    AudioInputCandidate(
+                        id = it.id,
+                        productName = it.productName?.toString().orEmpty(),
+                        isBluetoothSco = it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    )
+                }
+            )
+            val scoIn = inputChoice?.let { choice ->
+                inputDevices.firstOrNull { it.id == choice.id }
+            }
+
+            if (!audioManager.setCommunicationDevice(scoOut)) {
+                return null
+            }
+            scoClaimed = true
+
+            val opened = createAudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                minBufferSize,
+                analysisHopSize
+            )?.let { it to "BT_SCO_VOICE_RECOGNITION(${scoOut.productName})" }
+                ?: createAudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    minBufferSize,
+                    analysisHopSize
+                )?.let { it to "BT_SCO_MIC(${scoOut.productName})" }
+
+            if (opened == null) {
+                clearSco()
+                return null
+            }
+            if (scoIn != null) {
+                opened.first.setPreferredDevice(scoIn)
+            }
+            return opened
+        }
+
+        try {
+            val initial = tryOpenBluetoothScoRecorder() ?: openBuiltInRecorder()
+            activeRecorder = initial.first
             if (BuildConfig.DEBUG) {
                 Log.i(
                     TAG,
-                    "Capture started: source=${opened.second} rate=${sampleRate}Hz " +
+                    "Capture started: source=${initial.second} rate=${sampleRate}Hz " +
                         "window=$analysisWindowSize hop=$analysisHopSize " +
-                        "mode=$trackingMode unprocessedSupported=$unprocessedSupported"
+                        "mode=$trackingMode sco=$scoClaimed"
                 )
             }
         } catch (e: Exception) {
+            clearSco()
             _pitchFlow.value = PitchResult.Error(e.message ?: "Unknown initialization error")
             return
         }
 
         try {
-            recorder.startRecording()
+            activeRecorder!!.startRecording()
 
             val buffer = ShortArray(analysisWindowSize + analysisHopSize)
             val rollingBuffer = ShortArray(analysisWindowSize)
             val yinScratch = PitchDetector.YinScratchBuffers(analysisWindowSize)
+            val scoSilenceDetector = ScoSilenceFallbackDetector(sampleRate)
             var writeIdx = 0
 
             val smoother = PitchSmoother(currentTargetMidi, trackingMode)
             var lastSmootherTargetMidi = currentTargetMidi
             var lastValidTime = 0L
 
-            while (isActive && running && recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+            while (isActive && running) {
+                val recorder = activeRecorder ?: break
+                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) break
+
+                // Yield SCO immediately if a real phone call starts so the car call path
+                // takes over with zero contention.
+                if (scoClaimed && audioManager != null &&
+                    (audioManager.mode == AudioManager.MODE_IN_CALL ||
+                        audioManager.mode == AudioManager.MODE_RINGTONE)
+                ) {
+                    if (BuildConfig.DEBUG) {
+                        Log.i(TAG, "Phone call detected; releasing BT SCO mic immediately")
+                    }
+                    break
+                }
+
                 // Update smoother with latest target in case it changed mid-loop
                 val currentTarget = currentTargetMidi
                 if (currentTarget != lastSmootherTargetMidi) {
@@ -184,6 +287,29 @@ class MicrophonePitchTracker(
 
                 val read = recorder.read(buffer, writeIdx, analysisHopSize)
                 if (read > 0) {
+                    if (scoClaimed && scoSilenceDetector.observe(buffer, writeIdx, read)) {
+                        if (BuildConfig.DEBUG) {
+                            Log.i(
+                                TAG,
+                                "BT SCO delivered ${BluetoothScoMicPolicy.DEFAULT_SILENCE_FALLBACK_MS}ms " +
+                                    "of digital silence; releasing SCO and falling back to built-in mic"
+                            )
+                        }
+                        releaseRecorder(activeRecorder)
+                        activeRecorder = null
+                        clearSco()
+                        val fallback = openBuiltInRecorder()
+                        activeRecorder = fallback.first
+                        activeRecorder!!.startRecording()
+                        writeIdx = 0
+                        smoother.reset()
+                        _pitchFlow.value = PitchResult.NoSignal
+                        if (BuildConfig.DEBUG) {
+                            Log.i(TAG, "Fallback capture active: source=${fallback.second}")
+                        }
+                        continue
+                    }
+
                     writeIdx += read
 
                     if (writeIdx >= analysisWindowSize) {
@@ -251,11 +377,9 @@ class MicrophonePitchTracker(
             // Teardown belongs to the capture coroutine: stop() only signals, so the blocking
             // read() above has always returned by the time the recorder is released. Releasing
             // from the caller's thread while this one sat inside read() was a use-after-free.
-            try {
-                if (recorder.state == AudioRecord.STATE_INITIALIZED) recorder.stop()
-            } catch (_: Exception) {
-            }
-            recorder.release()
+            releaseRecorder(activeRecorder)
+            activeRecorder = null
+            clearSco()
         }
     }
 
