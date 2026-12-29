@@ -416,10 +416,11 @@ internal fun PlaybackTab(
                     isSimpleMode = isSimpleMode,
                     useRelativeIonianContext = useRelativeIonianContext,
                     melodyChordBalance = melodyChordBalance,
-                    preferences = conoscopicPreferences
+                    preferences = conoscopicPreferences,
+                    isPlaying = false
                 ).opticalState
                 var frames = 0
-                while (isActive && frames < 45) {
+                while (isActive && frames < 60) {
                     withFrameNanos { frameClock.value = it }
                     frames++
                     if (!conoscopicSmoother.isSettling(target)) break
@@ -1281,7 +1282,8 @@ internal fun PlaybackTab(
                         isSimpleMode = latestIsSimpleMode,
                         useRelativeIonianContext = latestLockInMajor,
                         melodyChordBalance = latestMelodyBalance,
-                        preferences = latestConoscopicPrefs
+                        preferences = latestConoscopicPrefs,
+                        isPlaying = latestIsPlaying && !latestIsScrubbing
                     )
                     val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
                     conoscopicSmoother.step(

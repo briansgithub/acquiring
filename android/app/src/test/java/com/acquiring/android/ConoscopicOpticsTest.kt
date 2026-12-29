@@ -239,4 +239,78 @@ class ConoscopicOpticsTest {
         )
         assertEquals(1f, tCrossed + tParallel, 1e-4f)
     }
+
+    @Test
+    fun crystalSlabProducesMultipleFullRetardationOrdersAcrossPupil() {
+        val ray = FloatArray(3)
+        ConoscopicOptics.evaluateCrystalRay(
+            u = 0.95f, v = 0f,
+            stageAngleRad = 0f, opticHalfAngleRad = 0f,
+            birefringence = 0.024f, opticSign = 1f,
+            cutTiltRad = 0f, cutAzimuthRad = 0f,
+            outPair = ray
+        )
+        // 0.24 mm slab at rim must span > 3 full wavelengths (> 1650 nm) for vivid concentric rings
+        assertTrue("Expected multi-order retardation > 1650 nm, got ${ray[0]}", ray[0] > 1650f)
+    }
+
+    @Test
+    fun su2GyrotropyIlluminatesMelatopeBullseyeConservesEnergyAndFlipsSpiralChirality() {
+        val halfPi = (PI / 2.0).toFloat()
+        val rho = 0.65f
+
+        // At melatope (gamma == 0), exact SU(2) rotation transmits sin^2(rho) at reference 550 THz
+        val tCenter = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0f,
+            gammaNm = 0f,
+            compensatorNm = 0f,
+            freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = halfPi,
+            opticalActivityRad = rho
+        )
+        assertEquals(sin(rho) * sin(rho), tCenter, 1e-4f)
+
+        // Unitarity holds with nonzero linear retardation AND nonzero optical activity
+        val tCrossed = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0.42f,
+            gammaNm = 620f,
+            compensatorNm = 0f,
+            freqTHz = 610f,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = halfPi,
+            opticalActivityRad = rho
+        )
+        val tParallel = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0.42f,
+            gammaNm = 620f,
+            compensatorNm = 0f,
+            freqTHz = 610f,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = 0f,
+            opticalActivityRad = rho
+        )
+        assertEquals(1f, tCrossed + tParallel, 1e-4f)
+
+        // Flipping +rho <-> -rho mirrors the Airy spiral across psi -> -psi
+        val tPos = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0.35f,
+            gammaNm = 220f,
+            compensatorNm = 0f,
+            freqTHz = 550f,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = halfPi,
+            opticalActivityRad = +rho
+        )
+        val tNegMirror = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = -0.35f,
+            gammaNm = 220f,
+            compensatorNm = 0f,
+            freqTHz = 550f,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = halfPi,
+            opticalActivityRad = -rho
+        )
+        assertEquals(tPos, tNegMirror, 1e-4f)
+    }
 }

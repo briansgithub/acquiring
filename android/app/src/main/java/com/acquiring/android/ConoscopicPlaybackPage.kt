@@ -8,15 +8,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -122,17 +123,18 @@ internal fun ConoscopicPlaybackPage(
         }
 
         // Hero circular conoscopic interference aperture
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
-            val apertureSide = minOf(maxWidth, maxHeight, 360.dp).coerceAtLeast(1.dp)
             Box(
                 modifier = Modifier
-                    .size(apertureSide)
+                    .sizeIn(maxWidth = 400.dp, maxHeight = 400.dp)
+                    .fillMaxSize()
+                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
                     .clip(CircleShape)
                     .background(CONOSCOPIC_APERTURE_BG)
                     .border(
@@ -389,6 +391,7 @@ private fun ConoscopicOpticalTelemetryPill(
     val signSymbol = if (hudFrame.opticSign >= 0f) "+" else "−"
     val dnText = "%.3f".format(hudFrame.birefringence)
     val tiltDeg = hudFrame.cutTiltDeg.roundToInt()
+    val rhoDeg = hudFrame.opticalActivityDeg.roundToInt()
     val summary = buildString {
         append("α ")
         append(stageText)
@@ -401,6 +404,12 @@ private fun ConoscopicOpticalTelemetryPill(
         append("  ·  θ ")
         append(tiltDeg)
         append("°")
+        if (kotlin.math.abs(rhoDeg) >= 5) {
+            append("  ·  ρ ")
+            if (rhoDeg > 0) append("+")
+            append(rhoDeg)
+            append("°")
+        }
         if (compensator != ConoscopicCompensator.OFF) {
             append("  ·  ")
             append(compensator.label)

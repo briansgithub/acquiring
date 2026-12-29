@@ -17,10 +17,16 @@ internal const val SPEED_OF_LIGHT_NM_THZ = 299_792.458f
 /** Maximum number of simultaneous musical pitch spectral lines fed to the shader. */
 internal const val CONOSCOPIC_MAX_SPECTRAL_LINES = 8
 
-/** Standard petrographic thin-section optical constants. */
-internal const val CONOSCOPIC_THICKNESS_NM = 30_000f
+/**
+ * Optical crystal plate constants calibrated for a 0.24 mm (240,000 nm) conoscopic crystal slab
+ * so triads render 3-4 vivid interference rings and extended/altered chords bloom to 8-11 rings.
+ */
+internal const val CONOSCOPIC_THICKNESS_NM = 240_000f
 internal const val CONOSCOPIC_NUMERICAL_APERTURE = 0.85f
 internal const val CONOSCOPIC_MEAN_REFRACTIVE_INDEX = 1.55f
+
+/** Reference optical frequency (550 THz ~ 545 nm green) for Cauchy & Biot dispersion scaling. */
+internal const val CONOSCOPIC_REF_FREQ_THZ = 550.0f
 
 /** Exact 2^40 octave transposition window for visible light (395..790 THz -> ~759..380 nm). */
 internal const val CONOSCOPIC_OCTAVE_MIN_THZ = 395.0f
@@ -68,6 +74,16 @@ internal data class ConoscopicOpticalState(
     val polarizerAngleRad: Float = 0f,
     val analyzerAngleRad: Float = (PI / 2.0).toFloat(),
     val compensatorNm: Float = 0f,
+    /**
+     * Axial optical activity (gyrotropy) rotation angle `rho` in radians at 550 THz.
+     * Nonzero values twist the dark cross into authentic quartz-like Airy spirals and
+     * illuminate the melatope bull's-eye via exact SU(2) elliptical birefringence.
+     */
+    val opticalActivityRad: Float = 0f,
+    /** Cauchy birefringence dispersion strength (fanned prismatic rainbow edges across rings). */
+    val dispersion: Float = 0.14f,
+    /** Live radial breathing scale on crystal thickness `d` (expands/contracts isochromes). */
+    val thicknessScale: Float = 1f,
     val overallIntensity: Float = 1f,
     val lines: List<ConoscopicSpectralLine> = emptyList()
 )
@@ -153,23 +169,22 @@ internal object ConoscopicOptics {
         var g = -0.9689 * cieX + 1.8758 * cieY + 0.0415 * cieZ
         var b = 0.0557 * cieX - 0.2040 * cieY + 1.0570 * cieZ
 
-        // Lift slight out-of-gamut spectral negatives gently toward white to keep hue faithful.
         val minComp = minOf(r, g, b)
         if (minComp < 0.0) {
-            val lift = -minComp * 0.25
+            val lift = -minComp * 0.20
             r = max(0.0, r + lift)
             g = max(0.0, g + lift)
             b = max(0.0, b + lift)
         }
 
         // Balance perceptual luminance so deep red (~737 nm) and violet (~390 nm) pitch lines
-        // remain clearly visible alongside mid-spectrum greens (~530 nm).
+        // glow with comparable jewel presence alongside mid-spectrum greens (~530 nm).
         val maxComp = maxOf(r, g, b, 1e-6)
         r /= maxComp
         g /= maxComp
         b /= maxComp
         val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).coerceAtLeast(0.16)
-        val balance = (0.58 / luma).coerceIn(0.75, 1.85)
+        val balance = (0.62 / luma).coerceIn(0.78, 1.95)
         return LinearRgb(
             r = (r * balance).toFloat().coerceAtLeast(0f),
             g = (g * balance).toFloat().coerceAtLeast(0f),
@@ -204,7 +219,8 @@ internal object ConoscopicOptics {
      * pupil coordinates `(u, v)` (`u^2 + v^2 <= 1`) using Abbe-sine + Snell refraction, Bertin's
      * biaxial relation, and the Biot-Fresnel construction.
      *
-     * Writes `[retardationNm, slowAzimuthRad]` into [outPair] to allow zero-allocation inner loops.
+     * Writes `[retardationNm, slowAzimuthRad, axialCosine]` (if `outPair.size >= 3`, otherwise
+     * `[retardationNm, slowAzimuthRad]`) into [outPair] to allow zero-allocation inner loops.
      */
     fun evaluateCrystalRay(
         u: Float,
@@ -215,7 +231,8 @@ internal object ConoscopicOptics {
         opticSign: Float,
         cutTiltRad: Float,
         cutAzimuthRad: Float,
-        outPair: FloatArray
+        outPair: FloatArray,
+        thicknessScale: Float = 1f
     ) {
         val k = CONOSCOPIC_NUMERICAL_APERTURE / CONOSCOPIC_MEAN_REFRACTIVE_INDEX
         val sxLab = u * k
@@ -256,7 +273,8 @@ internal object ConoscopicOptics {
         val sin1 = sqrt(max(0f, 1f - dot1 * dot1))
         val sin2 = sqrt(max(0f, 1f - dot2 * dot2))
 
-        val gammaNm = opticSign * CONOSCOPIC_THICKNESS_NM * birefringence * sin1 * sin2 / szLab
+        val gammaNm = opticSign * CONOSCOPIC_THICKNESS_NM * thicknessScale *
+            birefringence * sin1 * sin2 / szLab
 
         // 4. Biot-Fresnel slow vibration vector in crystal frame
         val p1x = sinV - sx * dot1
@@ -296,7 +314,6 @@ internal object ConoscopicOptics {
                 val bmx = u1x - u2x
                 val bmy = u1y - u2y
                 val bmz = u1z - u2z
-                // slow = normalize(s_xtal x bMinus)
                 val cx = sy * bmz - sz * bmy
                 val cy = sz * bmx - sx * bmz
                 val cz = sx * bmy - sy * bmx
@@ -329,12 +346,21 @@ internal object ConoscopicOptics {
 
         outPair[0] = gammaNm
         outPair[1] = atan2(labY, labX)
+        if (outPair.size >= 3) {
+            // Effective gyration projection along ray (peaks cleanly at melatopes where dot1/dot2 -> 1)
+            outPair[2] = max(abs(dot1), abs(dot2)) * sz / szLab
+        }
     }
 
     /**
-     * Exact 2x2 Jones transmission intensity `T in [0, 1]` through:
-     * Polarizer (`polarizerAngleRad`) -> Crystal (`slowAzimuthRad`, `gammaNm`) ->
-     * Optional 45-degree Compensator (`compensatorNm`) -> Analyzer (`analyzerAngleRad`).
+     * Exact unitary 2x2 SU(2) Jones transmission intensity `T in [0, 1]` through:
+     * Polarizer (`polarizerAngleRad`) -> Gyrotropic Birefringent Crystal (`slowAzimuthRad`,
+     * `gammaNm`, optional `opticalActivityRad`) -> Optional 45-degree Compensator
+     * (`compensatorNm`) -> Analyzer (`analyzerAngleRad`).
+     *
+     * When `opticalActivityRad == 0`, reduces identically to a pure linear retarder.
+     * When `gammaNm == 0` (at melatopes), reduces identically to a pure optical rotation by `rho`,
+     * producing authentic quartz bull's-eye colors and Airy spirals with Biot `nu^2` dispersion.
      */
     fun jonesTransmission(
         slowAzimuthRad: Float,
@@ -342,22 +368,37 @@ internal object ConoscopicOptics {
         compensatorNm: Float,
         freqTHz: Float,
         polarizerAngleRad: Float,
-        analyzerAngleRad: Float
+        analyzerAngleRad: Float,
+        opticalActivityRad: Float = 0f
     ): Float {
-        val halfDelta = 0.5f * phaseRetardationRad(gammaNm, freqTHz)
-        val cD = cos(halfDelta)
-        val sD = sin(halfDelta)
+        val delta = phaseRetardationRad(gammaNm, freqTHz)
+        // Biot's rotatory dispersion scales optical activity as (nu / nu_ref)^2 = (lambda_ref / lambda)^2.
+        val freqRatio = freqTHz / CONOSCOPIC_REF_FREQ_THZ
+        val twoRho = 2f * opticalActivityRad * freqRatio * freqRatio
+
+        val totalDelta = sqrt(delta * delta + twoRho * twoRho)
+        val halfTotal = 0.5f * totalDelta
+        val cH = cos(halfTotal)
+        val sincFactor = if (totalDelta > 1e-4f) {
+            sin(halfTotal) / totalDelta
+        } else {
+            0.5f
+        }
+        val kDel = delta * sincFactor
+        val kRho = twoRho * sincFactor
 
         val cosPsi = cos(slowAzimuthRad)
         val sinPsi = sin(slowAzimuthRad)
         val cosPMinusPsi = cos(polarizerAngleRad - slowAzimuthRad)
         val sinPMinusPsi = sin(polarizerAngleRad - slowAzimuthRad)
 
-        // Crystal eigenmodes: E_s = cos(P-psi) * exp(+i*d/2), E_f = sin(P-psi) * exp(-i*d/2)
-        val esRe = cosPMinusPsi * cD
-        val esIm = cosPMinusPsi * sD
-        val efRe = sinPMinusPsi * cD
-        val efIm = -sinPMinusPsi * sD
+        // Exact SU(2) gyrotropic retarder in crystal (slow, fast) basis:
+        // [ cH + i*kDel,  -kRho       ] [ cos(P - psi) ]
+        // [ +kRho,        cH - i*kDel ] [ sin(P - psi) ]
+        val esRe = cosPMinusPsi * cH - sinPMinusPsi * kRho
+        val esIm = cosPMinusPsi * kDel
+        val efRe = sinPMinusPsi * cH + cosPMinusPsi * kRho
+        val efIm = -sinPMinusPsi * kDel
 
         // Back to lab (x, y)
         var exRe = esRe * cosPsi - efRe * sinPsi
@@ -406,7 +447,7 @@ internal object ConoscopicOptics {
         val r2 = u * u + v * v
         if (r2 > 1.0f) return 0x00000000
         val r = sqrt(r2)
-        val edgeAlpha = smoothstep(1.0f, 0.975f, r)
+        val edgeAlpha = smoothstep(1.0f, 0.978f, r)
 
         evaluateCrystalRay(
             u = u,
@@ -417,10 +458,13 @@ internal object ConoscopicOptics {
             opticSign = state.opticSign,
             cutTiltRad = state.cutTiltRad,
             cutAzimuthRad = state.cutAzimuthRad,
-            outPair = scratchRay
+            outPair = scratchRay,
+            thicknessScale = state.thicknessScale
         )
-        val gammaNm = scratchRay[0]
+        val baseGammaNm = scratchRay[0]
         val slowAzimuth = scratchRay[1]
+        val axialFactor = if (scratchRay.size >= 3) scratchRay[2] else 1f
+        val effectiveRho = state.opticalActivityRad * axialFactor
 
         var accR = 0f
         var accG = 0f
@@ -430,13 +474,17 @@ internal object ConoscopicOptics {
         for (i in 0 until lineCount) {
             val line = lines[i]
             if (line.weight <= 0f) continue
+            // Cauchy birefringence dispersion fans high-frequency lines slightly ahead of low-frequency ones
+            val dispFactor = 1f + state.dispersion * (line.opticalFrequencyTHz - CONOSCOPIC_REF_FREQ_THZ) / 220f
+            val gammaForLine = baseGammaNm * dispFactor
             val t = jonesTransmission(
                 slowAzimuthRad = slowAzimuth,
-                gammaNm = gammaNm,
+                gammaNm = gammaForLine,
                 compensatorNm = state.compensatorNm,
                 freqTHz = line.opticalFrequencyTHz,
                 polarizerAngleRad = state.polarizerAngleRad,
-                analyzerAngleRad = state.analyzerAngleRad
+                analyzerAngleRad = state.analyzerAngleRad,
+                opticalActivityRad = effectiveRho
             )
             val contrib = t * line.weight
             accR += line.linearR * contrib
@@ -444,9 +492,9 @@ internal object ConoscopicOptics {
             accB += line.linearB * contrib
         }
 
-        // Subtle condenser vignette and optical intensity scaling
-        val vignette = 1f - 0.14f * r2
-        val gain = 1.65f * state.overallIntensity * vignette
+        // Subtle condenser vignette and jewel-like highlight glow
+        val vignette = 1f - 0.12f * r2
+        val gain = 1.95f * state.overallIntensity * vignette
         var outR = toneMapAndGamma(accR * gain)
         var outG = toneMapAndGamma(accG * gain)
         var outB = toneMapAndGamma(accB * gain)
@@ -454,7 +502,7 @@ internal object ConoscopicOptics {
         // Subtle microscope reticule hairlines along crossed-polar axes
         if (showCrosshairs) {
             val axisDist = minOf(abs(u), abs(v))
-            val hair = (1f - smoothstep(0.004f, 0.012f, axisDist)) * 0.22f
+            val hair = (1f - smoothstep(0.003f, 0.010f, axisDist)) * 0.18f
             outR = (outR + hair).coerceAtMost(1f)
             outG = (outG + hair).coerceAtMost(1f)
             outB = (outB + hair).coerceAtMost(1f)
@@ -469,7 +517,8 @@ internal object ConoscopicOptics {
 
     private fun toneMapAndGamma(linear: Float): Float {
         val clamped = linear.coerceAtLeast(0f)
-        val mapped = clamped / (1f + 0.35f * clamped)
+        // Filmic shoulder preserves vivid interference highlights without harsh clipping
+        val mapped = clamped / (1f + 0.28f * clamped)
         return mapped.coerceIn(0f, 1f).pow(1f / 2.2f)
     }
 

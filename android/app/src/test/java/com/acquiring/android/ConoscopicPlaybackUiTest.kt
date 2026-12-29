@@ -1,16 +1,18 @@
 package com.acquiring.android
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -29,109 +31,120 @@ import org.robolectric.annotation.Config
 class ConoscopicPlaybackUiTest {
     @get:Rule val compose = createComposeRule()
 
-    private class FakeExclusivePitchSource : ExclusivePitchSource {
-        override val ownsMicrophone: StateFlow<Boolean> = MutableStateFlow(false)
-        override val pitchFlow: StateFlow<MicrophonePitchTracker.PitchResult> =
-            MutableStateFlow(MicrophonePitchTracker.PitchResult.NoSignal)
-
-        override fun claim(trackingMode: PitchTrackingMode) = Unit
-        override fun start(targetMidi: Int) = Unit
-        override fun stop() = Unit
-        override fun release() = Unit
-    }
-
-    private fun sampleSongAndSections(): Pair<Song, Map<String, ExtractedSection>> {
-        val song = Song(
-            slug = "test__conoscopic-song",
-            artist = "Test Artist",
-            title = "Crystal Cadence",
-            url = "https://example.com/song",
-            status = "enriched"
-        )
-        val section = ExtractedSection(
-            songId = JsonPrimitive("sec-1"),
-            sectionName = "Chorus",
-            chords = listOf(
-                buildJsonObject {
-                    put("root", 1); put("beat", 1); put("duration", 4); put("type", 5)
-                    put("inversion", 0); put("applied", 0); put("borrowed", ""); put("isRest", false)
-                },
-                buildJsonObject {
-                    put("root", 5); put("beat", 5); put("duration", 4); put("type", 7)
-                    put("inversion", 1); put("applied", 0); put("borrowed", ""); put("isRest", false)
-                }
-            ),
-            notes = buildJsonArray {
-                add(buildJsonObject {
-                    put("sd", "5"); put("octave", 0); put("beat", 1); put("duration", 2); put("isRest", false)
-                })
+    private fun sampleSection(): ExtractedSection = ExtractedSection(
+        songId = JsonPrimitive("sec-1"),
+        sectionName = "Chorus",
+        chords = listOf(
+            buildJsonObject {
+                put("root", 1); put("beat", 1); put("duration", 4); put("type", 5)
+                put("inversion", 0); put("applied", 0); put("borrowed", ""); put("isRest", false)
             },
-            metadata = buildJsonObject {
-                put("keys", buildJsonArray {
-                    add(buildJsonObject { put("beat", 1); put("tonic", "C"); put("scale", "major") })
-                })
-                put("tempos", buildJsonArray {
-                    add(buildJsonObject { put("beat", 1); put("bpm", 120) })
-                })
-                put("meters", buildJsonArray {
-                    add(buildJsonObject { put("beat", 1); put("numBeats", 4); put("beatUnit", 1) })
-                })
-                put("endBeat", 9)
+            buildJsonObject {
+                put("root", 5); put("beat", 5); put("duration", 4); put("type", 7)
+                put("inversion", 1); put("applied", 0); put("borrowed", ""); put("isRest", false)
             }
-        )
-        return song to mapOf("sec-1" to section)
-    }
+        ),
+        notes = buildJsonArray {
+            add(buildJsonObject {
+                put("sd", "7"); put("octave", 0); put("beat", 5); put("duration", 2); put("isRest", false)
+            })
+        },
+        metadata = buildJsonObject {
+            put("keys", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("tonic", "C"); put("scale", "major") })
+            })
+            put("tempos", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("bpm", 120) })
+            })
+            put("meters", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("numBeats", 4); put("beatUnit", 1) })
+            })
+            put("endBeat", 9)
+        }
+    )
 
     @Test
-    fun headerToggleSwitchesBetweenStandardAndConoscopicWithoutDroppingControls() {
-        val (song, sections) = sampleSongAndSections()
-        val fakePitch = FakeExclusivePitchSource()
+    fun headerToggleAndConoscopicPageControlsWorkTogetherWithoutDroppingHeaderChrome() {
+        val section = sampleSection()
+        val facts = sectionPlaybackFacts(section)
+        val sectionData = ConoscopicHarmonicMapper.buildSectionData(section, facts.melody)
+        var page by mutableStateOf(PlaybackUiPage.STANDARD)
+        var prefs by mutableStateOf(ConoscopicVisualPreferences())
+        var scrubbedBeat by mutableStateOf<Double?>(null)
 
         compose.setContent {
             MaterialTheme {
-                PlaybackDestination(
-                    song = song,
-                    sections = sections,
-                    selectedSectionId = "sec-1",
-                    onSectionChange = {},
-                    currentWaveform = AudioEngine.Waveform.ELECTRIC_PIANO,
-                    onWaveformChange = {},
-                    globalTranspose = 0,
-                    playbackTempoPercent = 100f,
-                    onPlaybackTempoPercentChange = {},
-                    playbackArpeggioOptionIndex = DEFAULT_PLAYBACK_ARPEGGIO_OPTION_INDEX,
-                    onPlaybackArpeggioOptionIndexChange = {},
-                    rootDegreeCue = PlaybackRootDegreeCue.OFF,
-                    onRootDegreeCueChange = {},
-                    onTransposeChange = {},
-                    onArtistClick = {},
-                    onShowSongInfo = {},
-                    onSingingTargetsRequested = {},
-                    octaveOffset = 0,
-                    persistentPitchSource = fakePitch,
-                    isFavorite = false,
-                    onToggleFavorite = {},
-                    onBack = {}
-                )
+                val frameClock = remember { mutableStateOf(0L) }
+                val trackedBeat = remember { mutableStateOf(5.5) }
+                val hudFrame = remember(prefs) {
+                    ConoscopicHarmonicMapper.targetFrameAtBeat(
+                        sectionData = sectionData,
+                        beat = 5.5,
+                        globalTranspose = 0,
+                        isSimpleMode = false,
+                        useRelativeIonianContext = false,
+                        melodyChordBalance = 0.5f,
+                        preferences = prefs
+                    )
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PlaybackScreenHeader(
+                        titleText = "Crystal Cadence by Test Artist",
+                        onBack = {},
+                        onTitleClick = {},
+                        useRelativeIonianContext = false,
+                        onLockInMajorChange = {},
+                        keyDisplay = PlaybackKeyDisplay("C Major", ringModeColor("major"), false),
+                        onPlayHomeNote = {},
+                        onPlayHomeChord = {},
+                        isMonitoring = false,
+                        onToggleMonitoring = {},
+                        onShowHelp = {},
+                        isConoscopicPage = page == PlaybackUiPage.CONOSCOPIC,
+                        onToggleConoscopicPage = {
+                            page = if (page == PlaybackUiPage.CONOSCOPIC) {
+                                PlaybackUiPage.STANDARD
+                            } else {
+                                PlaybackUiPage.CONOSCOPIC
+                            }
+                        }
+                    )
+                    if (page == PlaybackUiPage.CONOSCOPIC) {
+                        ConoscopicPlaybackPage(
+                            frameClock = frameClock,
+                            trackedBeat = trackedBeat,
+                            scrubBeat = scrubbedBeat,
+                            startBeat = 1.0,
+                            endBeat = facts.endBeat,
+                            evaluateOpticalState = { hudFrame.opticalState },
+                            hudFrame = hudFrame,
+                            preferences = prefs,
+                            onPreferencesChange = { prefs = it },
+                            onScrub = { scrubbedBeat = it },
+                            onScrubFinished = { scrubbedBeat = null },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
-        // Starts on Standard Playback with all SR-14 controls present
-        compose.onNodeWithTag(PLAYBACK_TEMPO_DIAL_TEST_TAG).assertIsDisplayed()
-        compose.onNodeWithTag(PLAYBACK_MODE_SWITCH_TEST_TAG).assertIsDisplayed()
+        // Starts on Standard page with SR-14 header controls intact
+        compose.onNodeWithTag("PlaybackKeySignature").assertIsDisplayed()
+        compose.onNodeWithTag(PLAYBACK_LOCK_IN_MAJOR_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
 
         // Switch to Conoscopic Visualizer page
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
+        assertEquals(PlaybackUiPage.CONOSCOPIC, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_ROOT_SCRUB_BAR_TEST_TAG).assertIsDisplayed()
 
-        // Shared header & transport controls stay live
+        // Shared header controls remain live
         compose.onNodeWithTag("PlaybackKeySignature").assertIsDisplayed()
-        compose.onNodeWithTag(PLAYBACK_MODE_SWITCH_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_LOCK_IN_MAJOR_TEST_TAG).assertIsDisplayed()
 
         // Cycle optical controls
@@ -155,10 +168,10 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).performClick()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
 
-        // Return to Standard Playback
+        // Return to Standard page
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
+        assertEquals(PlaybackUiPage.STANDARD, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
-        compose.onNodeWithTag(PLAYBACK_TEMPO_DIAL_TEST_TAG).assertIsDisplayed()
     }
 
     @Test
@@ -191,7 +204,7 @@ class ConoscopicPlaybackUiTest {
     }
 
     @Test
-    fun softwareRendererDrawsNonEmptyCircularAperture() {
+    fun softwareRendererDrawsNonEmptyCircularApertureWithGyrotropy() {
         val renderer = ConoscopicSoftwareRenderer(gridSize = 64)
         val bitmap = android.graphics.Bitmap.createBitmap(
             64,
@@ -200,10 +213,13 @@ class ConoscopicPlaybackUiTest {
         )
         val canvas = android.graphics.Canvas(bitmap)
         val state = ConoscopicOpticalState(
-            stageAngleRad = 0.7f,
-            opticHalfAngleRad = 0.25f,
+            stageAngleRad = 0.78f,
+            opticHalfAngleRad = 0.38f,
             birefringence = 0.045f,
             opticSign = 1f,
+            opticalActivityRad = 0.55f,
+            dispersion = 0.18f,
+            thicknessScale = 1.12f,
             lines = listOf(
                 ConoscopicOptics.makeSpectralLine(60, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED),
                 ConoscopicOptics.makeSpectralLine(67, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED)

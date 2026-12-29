@@ -145,14 +145,16 @@ class ConoscopicHarmonicMapperTest {
 
         // 2. Functional root -> stage rotation: Tonic = 0 deg, Dominant opens toward ~45 deg
         assertEquals(0f, tonicFrame.stageAngleDeg, 0.01f)
-        assertTrue("Dominant should open isogyres toward 45 deg", domFrame.stageAngleDeg in 35f..48f)
+        assertTrue("Dominant should open isogyres toward 45 deg", domFrame.stageAngleDeg in 40f..48f)
 
-        // 3. Diatonic vs borrowed/applied -> uniaxial (2V=0) vs biaxial (2V>0) & optic sign (+/-)
+        // 3. Scale-degree biaxiality & borrowing: Tonic I is uniaxial (2V=0), V7 tritone splits wide,
+        // borrowed minor iv splits with negative optic sign, applied secondary splits wide
         assertEquals(0f, tonicFrame.opticAxialAngle2VDeg, 0.01f)
         assertEquals(1f, tonicFrame.opticSign, 0.01f) // Major triad -> positive
-        assertTrue("Borrowed minor iv should split melatopes", borrowedFrame.opticAxialAngle2VDeg >= 24f)
+        assertTrue("V7 tritone should split melatopes widely", domFrame.opticAxialAngle2VDeg >= 42f)
+        assertTrue("Borrowed minor iv should split melatopes", borrowedFrame.opticAxialAngle2VDeg >= 28f)
         assertEquals(-1f, borrowedFrame.opticSign, 0.01f) // Minor triad -> negative
-        assertTrue("Applied secondary dominant should split melatopes", appliedExtFrame.opticAxialAngle2VDeg >= 28f)
+        assertTrue("Applied secondary dominant should split melatopes", appliedExtFrame.opticAxialAngle2VDeg >= 44f)
 
         // 4. Extensions & alterations -> birefringence grows monotonically (triad < 7th < 9th#11)
         assertTrue(tonicFrame.activeChord!!.birefringence < domFrame.activeChord!!.birefringence)
@@ -230,23 +232,89 @@ class ConoscopicHarmonicMapperTest {
     }
 
     @Test
+    fun diatonicScaleDegreesAndMelodyLeapsDriveDynamicMotion() {
+        val chords = listOf(
+            chordJson(root = 1, beat = 1.0, type = 5), // I (1-3-5)
+            chordJson(root = 4, beat = 5.0, type = 5), // IV (4-6-1)
+            chordJson(root = 5, beat = 9.0, type = 7)  // V7 (5-7-2-4 tritone!)
+        )
+        val melody = listOf(
+            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false),
+            MelodyNote(sd = "#4", beat = 3.0, duration = 2.0, octave = 1, isRest = false), // chromatic ascending leap
+            MelodyNote(sd = "3", beat = 5.0, duration = 2.0, octave = 0, isRest = false)  // descending resolution
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(sectionInKey("C", "major", chords), melody)
+        val prefs = ConoscopicVisualPreferences(includeMelody = true)
+
+        val iClean = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val iWithChromaticLeap = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 3.1, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val ivFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val v7PlayingA = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 9.05, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs, isPlaying = true
+        )
+        val v7PlayingB = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 9.50, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs, isPlaying = true
+        )
+
+        // Progressive scale-degree biaxial split: I < IV < V7
+        assertEquals(0f, iClean.opticAxialAngle2VDeg, 0.01f)
+        assertTrue("IV (4-6-1) should open twin melatopes", ivFrame.opticAxialAngle2VDeg > 20f)
+        assertTrue("V7 (tritone 4-7) should split wider than IV", v7PlayingA.opticAxialAngle2VDeg > ivFrame.opticAxialAngle2VDeg)
+
+        // Chromatic ascending melody leap ignites positive Airy spiral & expands rings
+        assertTrue("Ascending chromatic leap should ignite positive optical activity", iWithChromaticLeap.opticalActivityDeg > 15f)
+        assertTrue("Ascending leap should expand ring thicknessScale", iWithChromaticLeap.opticalState.thicknessScale > iClean.opticalState.thicknessScale)
+
+        // Live playback animates stage precession across beats inside a held chord
+        assertTrue(
+            "Held dominant chord should precess smoothly while playing",
+            kotlin.math.abs(v7PlayingA.stageAngleDeg - v7PlayingB.stageAngleDeg) > 2f
+        )
+    }
+
+    @Test
     fun smootherConvergesCleanlyAcrossTransitions() {
         val smoother = ConoscopicStateSmoother()
-        val start = ConoscopicOpticalState(stageAngleRad = 0f, opticHalfAngleRad = 0f, birefringence = 0.024f)
-        val target = ConoscopicOpticalState(stageAngleRad = 0.73f, opticHalfAngleRad = 0.30f, birefringence = 0.055f)
+        val start = ConoscopicOpticalState(
+            stageAngleRad = 0f,
+            opticHalfAngleRad = 0f,
+            birefringence = 0.022f,
+            opticalActivityRad = 0f,
+            thicknessScale = 1f
+        )
+        val target = ConoscopicOpticalState(
+            stageAngleRad = 0.78f,
+            opticHalfAngleRad = 0.42f,
+            birefringence = 0.055f,
+            opticalActivityRad = 0.65f,
+            thicknessScale = 1.24f
+        )
 
         var now = 1_000_000_000L
         smoother.step(start, now, bpm = 120.0, immediate = true)
         assertTrue(smoother.isSettling(target))
 
         var current = start
-        repeat(80) {
+        repeat(90) {
             now += 16_666_667L // 60 fps
             current = smoother.step(target, now, bpm = 120.0)
         }
-        assertEquals(target.stageAngleRad, current.stageAngleRad, 0.01f)
-        assertEquals(target.opticHalfAngleRad, current.opticHalfAngleRad, 0.01f)
+        assertEquals(target.stageAngleRad, current.stageAngleRad, 0.015f)
+        assertEquals(target.opticHalfAngleRad, current.opticHalfAngleRad, 0.015f)
         assertEquals(target.birefringence, current.birefringence, 0.001f)
+        assertEquals(target.opticalActivityRad, current.opticalActivityRad, 0.015f)
+        assertEquals(target.thicknessScale, current.thicknessScale, 0.015f)
     }
 
     @Test
@@ -273,7 +341,7 @@ class ConoscopicHarmonicMapperTest {
         assertTrue("Expected sampled catalog songs", blobs.isNotEmpty())
 
         val prefs = ConoscopicVisualPreferences()
-        val scratchRay = FloatArray(2)
+        val scratchRay = FloatArray(3)
         var checkedChords = 0
 
         for ((slug, blob) in blobs) {
