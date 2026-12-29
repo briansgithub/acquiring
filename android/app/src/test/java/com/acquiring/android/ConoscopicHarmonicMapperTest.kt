@@ -362,8 +362,9 @@ class ConoscopicHarmonicMapperTest {
         assertEquals(0f, melTonic.opticAxialAngle2VDeg, 0.01f)
         assertTrue("Chromatic #4 melody should split melatopes wide", melLeapStart.opticAxialAngle2VDeg >= 44f)
         assertTrue("Ascending chromatic leap should ignite Airy spiral", melLeapStart.opticalActivityDeg > 15f)
-        assertEquals("Immediately after leap, trail should produce 2 interfering lines", 2, melLeapStart.hudLines.size)
-        assertEquals("After trail decays, melody settles to 1 pure optical line", 1, melLeapSustained.hudLines.size)
+        assertEquals("Melody visualizer must emit strictly 1 line immediately after leap", 1, melLeapStart.hudLines.size)
+        assertEquals(1, melLeapStart.opticalState.lines.size)
+        assertEquals("Sustained melody emits 1 pure optical line", 1, melLeapSustained.hudLines.size)
         assertNull("Melody rest should have no active melody while chord still holds", melRest.activeMelody)
         assertTrue("Melody rest should dim intensity cleanly", melRest.opticalState.overallIntensity < 0.25f)
     }

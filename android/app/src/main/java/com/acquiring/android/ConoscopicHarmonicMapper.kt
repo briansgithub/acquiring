@@ -569,8 +569,7 @@ internal object ConoscopicHarmonicMapper {
 
     /**
      * Evaluates the dedicated pure-melody [ConoscopicHarmonicFrame] for the Melody aperture in Split mode:
-     * - Monochromatic optical frequency `nu_mel` plus a decaying previous-note trail across transitions
-     *   so melodic intervals physically beat against each other
+     * - Strictly monochromatic single optical frequency `nu_mel` for the currently playing melody note
      * - Scale-degree azimuth `alpha_stage` (`1 = 0 deg`, `5 = +42 deg`, `4 = -34 deg`, `7 = +48 deg`)
      * - Chord-tone vs non-chord-tone biaxial `2V` split (triad tones stay uniaxial; passing tones split)
      * - Pitch-height & leap-driven birefringence/breathing and contour-chirality SU(2) Airy spirals
@@ -633,7 +632,7 @@ internal object ConoscopicHarmonicMapper {
         val isChrom = if (useRelativeIonianContext) melody.isChromaticInMajor else melody.isChromatic
         val semitones = if (useRelativeIonianContext) melody.semitonesFromMajor else melody.semitonesFromKey
 
-        // Build primary melody spectral line + decaying previous-note trail across melodic leaps
+        // Build strictly single monochromatic melody spectral line for the currently playing note
         val rawLines = mutableListOf<ConoscopicSpectralLine>()
         val arpChordIdx = activeArpeggioToneIndex(chord, beat, isSimpleMode = false, arpeggiateCycles = arpeggiateCycles)
         val partnerMidis = buildList {
@@ -644,7 +643,6 @@ internal object ConoscopicHarmonicMapper {
                     chord.fullMidiNotes.forEach { add(it) }
                 }
             }
-            melody.prevMidiNote?.let { add(it) }
         }
         val (melConsT, melConsLcm) = effectiveConsonanceForPitch(melody.midiNote, semitones, partnerMidis)
         val primaryWeight = 0.80f + 0.55f * melEnv
@@ -661,45 +659,6 @@ internal object ConoscopicHarmonicMapper {
             consonanceNormalizedOverride = melConsT,
             consonanceLcmOverride = melConsLcm
         )
-
-        val prevMidi = melody.prevMidiNote
-        val prevEnd = melody.prevEndBeat
-        if (prevMidi != null && prevEnd != null && prevMidi != melody.midiNote) {
-            val beatsSincePrev = (beat - prevEnd).coerceAtLeast(0.0)
-            if (beatsSincePrev < 0.45) {
-                val trailWeight = (0.48f * exp(-6.5 * beatsSincePrev)).toFloat()
-                if (trailWeight > 0.04f) {
-                    val prevSemi = if (useRelativeIonianContext) {
-                        melody.prevSemitonesFromMajor ?: 0
-                    } else {
-                        melody.prevSemitonesFromKey ?: 0
-                    }
-                    val prevDeg = if (useRelativeIonianContext) {
-                        melody.prevMajorScaleDegreeNum ?: 1
-                    } else {
-                        melody.prevScaleDegreeNum ?: 1
-                    }
-                    val (prevConsT, prevConsLcm) = effectiveConsonanceForPitch(
-                        prevMidi,
-                        prevSemi,
-                        listOf(melody.midiNote)
-                    )
-                    rawLines += ConoscopicOptics.makeSpectralLine(
-                        midiNote = prevMidi + globalTranspose,
-                        weight = trailWeight,
-                        mode = preferences.frequencyMode,
-                        isMelody = false,
-                        scheme = preferences.colorScheme,
-                        semitonesFromTonic = prevSemi,
-                        scaleDegreeNum = prevDeg,
-                        scaleDegreeLabel = "${prevDeg}\u0302",
-                        isChromatic = melody.prevIsChromatic,
-                        consonanceNormalizedOverride = prevConsT,
-                        consonanceLcmOverride = prevConsLcm
-                    )
-                }
-            }
-        }
 
         val normalizedHudLines = normalizeAndMergeLines(rawLines)
         val (shaderLines, bandSharpness) = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
@@ -1706,15 +1665,7 @@ internal class ConoscopicTargetCache(
             arpeggiateCycles = arpeggiateCycles
         )
 
-        // For MELODY_ONLY with an active previous-note interval trail (<0.45 beats), let the decaying
-        // trail weight update smoothly rather than freezing on cache hit.
-        val hasActiveMelodyTrail = layerTarget == ConoscopicLayerTarget.MELODY_ONLY &&
-            melody?.prevEndBeat != null &&
-            melody.prevMidiNote != melody.midiNote &&
-            (beat - melody.prevEndBeat) < 0.46
-
-        val hit = !hasActiveMelodyTrail &&
-            cachedBaseState != null &&
+        val hit = cachedBaseState != null &&
             sectionData === lastSection &&
             chord === lastChord &&
             melody === lastMelody &&
