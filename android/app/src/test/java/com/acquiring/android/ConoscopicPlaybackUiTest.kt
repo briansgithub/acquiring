@@ -160,13 +160,17 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
 
-        // Switch to Conoscopic Visualizer page
+        // Switch to Conoscopic Visualizer page (defaults to Split view + Consonance color scheme)
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
         assertEquals(PlaybackUiPage.CONOSCOPIC, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertDoesNotExist()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_ROOT_SCRUB_BAR_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithText("View: Split").assertIsDisplayed()
+        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
 
         // Shared header controls remain live
         compose.onNodeWithTag("PlaybackKeySignature").assertIsDisplayed()
@@ -184,18 +188,18 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_POLARS_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Polars: 0°").assertIsDisplayed()
 
-        // Switch color schemes via dropdown menu (including Consonance & Michel-Levy)
-        compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithTag("ConoscopicColorScheme-CONSONANCE").performClick()
-        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
-
-        // Toggle discrete band separation Crisp <-> Blend
+        // Toggle discrete band separation Crisp <-> Blend (active in default Consonance scheme)
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
         compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
+
+        // Switch color schemes via dropdown menu (Spectrum & Michel-Levy)
+        compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithTag("ConoscopicColorScheme-SPECTRUM").performClick()
+        compose.onNodeWithText("Color: Spectrum").assertIsDisplayed()
 
         // Michel-Levy automatically forces classical additive Blend mode
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
@@ -204,12 +208,15 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
         compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
 
-        // Toggle Split mode -> shows independent Melody and Chord apertures
+        // Toggle Split -> Single -> Split
+        compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("View: Single").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertDoesNotExist()
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("View: Split").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertDoesNotExist()
 
         // Turning Melody off while in Split cleanly returns to Single Chords-only aperture
         compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performScrollTo().performClick()

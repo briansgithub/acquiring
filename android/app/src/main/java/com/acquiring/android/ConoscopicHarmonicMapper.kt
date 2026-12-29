@@ -142,11 +142,11 @@ internal class ConoscopicSectionData(
 
 internal data class ConoscopicVisualPreferences(
     val frequencyMode: ConoscopicFrequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
-    val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.SPECTRUM,
+    val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.CONSONANCE,
     val compensator: ConoscopicCompensator = ConoscopicCompensator.OFF,
     val parallelPolars: Boolean = false,
     val includeMelody: Boolean = true,
-    val splitChordAndMelody: Boolean = false,
+    val splitChordAndMelody: Boolean = true,
     val crispDiscreteBands: Boolean = true,
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true

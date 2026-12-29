@@ -349,7 +349,7 @@ internal fun PlaybackTab(
         mutableStateOf(ConoscopicFrequencyMode.OCTAVE_FOLDED.name)
     }
     var conoscopicColorSchemeName by androidx.compose.runtime.saveable.rememberSaveable {
-        mutableStateOf(ConoscopicColorScheme.SPECTRUM.name)
+        mutableStateOf(ConoscopicColorScheme.CONSONANCE.name)
     }
     var conoscopicCompensatorName by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(ConoscopicCompensator.OFF.name)
@@ -361,7 +361,7 @@ internal fun PlaybackTab(
         mutableStateOf(true)
     }
     var conoscopicSplitChordAndMelody by androidx.compose.runtime.saveable.rememberSaveable {
-        mutableStateOf(false)
+        mutableStateOf(true)
     }
     var conoscopicShowCrosshairs by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(true)
@@ -376,7 +376,7 @@ internal fun PlaybackTab(
         frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
             ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
         colorScheme = ConoscopicColorScheme.entries.firstOrNull { it.name == conoscopicColorSchemeName }
-            ?: ConoscopicColorScheme.SPECTRUM,
+            ?: ConoscopicColorScheme.CONSONANCE,
         compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
             ?: ConoscopicCompensator.OFF,
         parallelPolars = conoscopicParallelPolars,
