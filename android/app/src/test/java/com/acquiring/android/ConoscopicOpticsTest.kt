@@ -10,29 +10,35 @@ import kotlin.math.sin
 class ConoscopicOpticsTest {
 
     @Test
-    fun octaveFoldedFrequencyIsExactPowerOfTwoAboveAcousticPitch() {
-        // A4 (MIDI 69) = 440 Hz; 440 * 2^40 Hz = 483.7851162 THz
-        val a4 = ConoscopicOptics.midiToOpticalFrequencyTHz(69, ConoscopicFrequencyMode.OCTAVE_FOLDED)
-        assertEquals(483.785f, a4, 0.05f)
+    fun octaveFoldedFrequencyPreservesExactTonicAnchoredMusicalToOpticalRatios() {
+        // Tonic (semitonesFromTonic = 0) anchors at 405 THz (~740 nm ruby red)
+        val tonic = ConoscopicOptics.midiToOpticalFrequencyTHz(
+            midiNote = 60,
+            mode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
+            semitonesFromTonic = 0
+        )
+        assertEquals(CONOSCOPIC_TONIC_ANCHOR_THZ, tonic, 0.05f)
 
-        // Octaves fold to the exact same optical frequency
-        val a3 = ConoscopicOptics.midiToOpticalFrequencyTHz(57, ConoscopicFrequencyMode.OCTAVE_FOLDED)
-        val a5 = ConoscopicOptics.midiToOpticalFrequencyTHz(81, ConoscopicFrequencyMode.OCTAVE_FOLDED)
+        // Octaves of the same scale degree fold to the exact same optical frequency
+        val a3 = ConoscopicOptics.midiToOpticalFrequencyTHz(57, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 9)
+        val a4 = ConoscopicOptics.midiToOpticalFrequencyTHz(69, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 9)
+        val a5 = ConoscopicOptics.midiToOpticalFrequencyTHz(81, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 9)
         assertEquals(a4, a3, 0.01f)
         assertEquals(a4, a5, 0.01f)
 
-        // Every pitch class lands cleanly inside the visible octave [395, 790) THz
-        for (midi in 36..84) {
-            val freq = ConoscopicOptics.midiToOpticalFrequencyTHz(midi, ConoscopicFrequencyMode.OCTAVE_FOLDED)
+        // Every semitone 0..11 lands cleanly inside the visible octave [395, 790) THz
+        for (semi in 0..11) {
+            val freq = ConoscopicOptics.midiToOpticalFrequencyTHz(60 + semi, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = semi)
             assertTrue("Expected $freq inside [395, 790)", freq >= 395f && freq < 790f)
             val wl = ConoscopicOptics.opticalFrequencyToWavelengthNm(freq)
             assertTrue("Expected wavelength $wl inside visible range", wl in 380f..760f)
         }
 
-        // Exact equal-temperament fifth ratio (C5=575.32 THz vs F4=383.98->767.96 THz, or G4 vs D5 = 3:2)
-        val g4 = ConoscopicOptics.midiToOpticalFrequencyTHz(67, ConoscopicFrequencyMode.OCTAVE_FOLDED)
-        val d5 = ConoscopicOptics.midiToOpticalFrequencyTHz(74, ConoscopicFrequencyMode.OCTAVE_FOLDED)
-        assertEquals(1.4983f, d5 / g4, 0.002f)
+        // Exact equal-temperament fifth (2^(7/12) = 1.4983) and fourth (2^(5/12) = 1.3348) ratios
+        val fifth = ConoscopicOptics.midiToOpticalFrequencyTHz(67, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 7)
+        val fourth = ConoscopicOptics.midiToOpticalFrequencyTHz(65, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 5)
+        assertEquals(1.4983f, fifth / tonic, 0.002f)
+        assertEquals(1.3348f, fourth / tonic, 0.002f)
     }
 
     @Test
@@ -468,9 +474,9 @@ class ConoscopicOpticsTest {
         assertTrue(naLow.opticalFrequencyTHz != naHigh.opticalFrequencyTHz)
         assertTrue(naLow.linearR > naLow.linearG && naLow.linearG > naLow.linearB)
 
-        // Michel-Levy builds an 8-band broadband continuum sculpted by anchor pitch frequency
-        val redAnchor = listOf(ConoscopicOptics.makeSpectralLine(66, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED)) // ~407 THz (red)
-        val violetAnchor = listOf(ConoscopicOptics.makeSpectralLine(64, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED)) // ~725 THz (violet)
+        // Michel-Levy builds an 8-band broadband continuum sculpted by tonic-anchored optical frequency
+        val redAnchor = listOf(ConoscopicOptics.makeSpectralLine(60, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 0)) // 405 THz (red)
+        val violetAnchor = listOf(ConoscopicOptics.makeSpectralLine(71, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 11)) // 765 THz (violet)
         val mlRed = ConoscopicOptics.buildMichelLevyContinuum(redAnchor)
         val mlViolet = ConoscopicOptics.buildMichelLevyContinuum(violetAnchor)
         assertEquals(8, mlRed.size)
@@ -478,5 +484,28 @@ class ConoscopicOpticsTest {
         assertEquals(1f, mlRed.sumOf { it.weight.toDouble() }.toFloat(), 1e-3f)
         assertTrue("Red pitch should boost long-wavelength band over short band", mlRed.last().weight > mlViolet.last().weight)
         assertTrue("Violet pitch should boost short-wavelength band over red pitch", mlViolet.first().weight > mlRed.first().weight)
+    }
+
+    @Test
+    fun allNineModesHaveValidProfilesAndParallelModalAlterationsDifferentiateColors() {
+        val allModes = MusicTheory.SCALE_INTERVALS.keys + listOf("ionian", "aeolian")
+        for (mode in allModes) {
+            val profile = ConoscopicOptics.modalProfileForScale(mode)
+            assertTrue("Modal brightness must be in [-1, 1] for $mode", profile.brightnessNormalized in -1f..1f)
+            assertTrue("Characteristic semitones must be non-empty for $mode", profile.characteristicSemitones.isNotEmpty())
+        }
+        assertEquals(1.0f, ConoscopicOptics.modalProfileForScale("lydian").brightnessNormalized, 1e-4f)
+        assertEquals(0.0f, ConoscopicOptics.modalProfileForScale("major").brightnessNormalized, 1e-4f)
+        assertEquals(-1.0f, ConoscopicOptics.modalProfileForScale("locrian").brightnessNormalized, 1e-4f)
+        assertEquals(1f, ConoscopicOptics.modalProfileForScale("phrygianDominant").defaultOpticSign, 1e-4f)
+        assertEquals(-1f, ConoscopicOptics.modalProfileForScale("minor").defaultOpticSign, 1e-4f)
+
+        // Parallel modal alteration in SACRED_DEGREE: Major 3̂ vs Minor ♭3̂ and Major 4̂ vs Lydian ♯4̂ must differ clearly
+        val deg3Maj = ConoscopicOptics.colorForSpectralLine(510f, 588f, 4, 3, false, ConoscopicColorScheme.SACRED_DEGREE, modalAlteration = 0)
+        val deg3Min = ConoscopicOptics.colorForSpectralLine(482f, 622f, 3, 3, false, ConoscopicColorScheme.SACRED_DEGREE, modalAlteration = -1)
+        val deg4Maj = ConoscopicOptics.colorForSpectralLine(541f, 554f, 5, 4, false, ConoscopicColorScheme.SACRED_DEGREE, modalAlteration = 0)
+        val deg4Lyd = ConoscopicOptics.colorForSpectralLine(573f, 523f, 6, 4, false, ConoscopicColorScheme.SACRED_DEGREE, modalAlteration = +1)
+        assertTrue("Minor b3 should shift noticeably warmer/redder than Major 3", abs(deg3Maj.g - deg3Min.g) + abs(deg3Maj.r - deg3Min.r) > 0.10f)
+        assertTrue("Lydian #4 should shift noticeably bluer than Major 4", deg4Lyd.b > deg4Maj.b + 0.15f)
     }
 }

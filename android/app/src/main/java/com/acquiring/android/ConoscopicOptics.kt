@@ -32,6 +32,13 @@ internal const val CONOSCOPIC_REF_FREQ_THZ = 550.0f
 internal const val CONOSCOPIC_OCTAVE_MIN_THZ = 395.0f
 internal const val CONOSCOPIC_OCTAVE_MAX_THZ = 790.0f
 
+/**
+ * Tonic-anchored base optical frequency (`1̂ = 405 THz`, ~740 nm ruby red) so all 12 semitones
+ * span `[405, 765] THz` (`740..392 nm`) at exact physical musical-to-optical frequency ratios
+ * `nu_k = 405 * 2^(Delta / 12)` while keeping scale-degree colors consistent across keys & modes.
+ */
+internal const val CONOSCOPIC_TONIC_ANCHOR_THZ = 405.0f
+
 /** Full-register frequency mapping range (MIDI C2=36 .. C6=84 -> 420..720 THz). */
 internal const val CONOSCOPIC_REGISTER_MIN_MIDI = 36f
 internal const val CONOSCOPIC_REGISTER_MAX_MIDI = 84f
@@ -150,6 +157,20 @@ internal data class ConoscopicOpticalState(
 
 internal data class LinearRgb(val r: Float, val g: Float, val b: Float)
 
+/**
+ * Optical and harmonic profile for an active musical mode (all 9 modes in `MusicTheory.SCALE_INTERVALS`
+ * plus `ionian`/`aeolian` aliases), unifying modal brightness, characteristic tendency degrees,
+ * default optic sign, and leading-tone semantics across all color schemes and crystal geometry.
+ */
+internal data class ConoscopicModalProfile(
+    val canonicalScale: String,
+    val brightnessSteps: Float,
+    val brightnessNormalized: Float,
+    val defaultOpticSign: Float,
+    val hasDiatonicLeadingTone: Boolean,
+    val characteristicSemitones: IntArray
+)
+
 internal object ConoscopicOptics {
     private val PITCH_CLASS_NAMES = arrayOf(
         "C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"
@@ -187,6 +208,86 @@ internal object ConoscopicOptics {
         1.00f to floatArrayOf(0.267f, 1.000f, 0.729f)  // Luminous Mint
     )
 
+    private val MODAL_PROFILES = mapOf(
+        "lydian" to ConoscopicModalProfile(
+            canonicalScale = "lydian",
+            brightnessSteps = 1.0f,
+            brightnessNormalized = 1.0f,
+            defaultOpticSign = 1f,
+            hasDiatonicLeadingTone = true,
+            characteristicSemitones = intArrayOf(6) // #4
+        ),
+        "major" to ConoscopicModalProfile(
+            canonicalScale = "major",
+            brightnessSteps = 0.0f,
+            brightnessNormalized = 0.0f,
+            defaultOpticSign = 1f,
+            hasDiatonicLeadingTone = true,
+            characteristicSemitones = intArrayOf(11, 5) // 7, 4
+        ),
+        "mixolydian" to ConoscopicModalProfile(
+            canonicalScale = "mixolydian",
+            brightnessSteps = -1.0f,
+            brightnessNormalized = -0.20f,
+            defaultOpticSign = 1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(10) // b7
+        ),
+        "dorian" to ConoscopicModalProfile(
+            canonicalScale = "dorian",
+            brightnessSteps = -2.0f,
+            brightnessNormalized = -0.40f,
+            defaultOpticSign = -1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(9, 3, 10) // nat6, b3, b7
+        ),
+        "harmonicMinor" to ConoscopicModalProfile(
+            canonicalScale = "harmonicMinor",
+            brightnessSteps = -2.5f,
+            brightnessNormalized = -0.50f,
+            defaultOpticSign = -1f,
+            hasDiatonicLeadingTone = true,
+            characteristicSemitones = intArrayOf(11, 8, 3) // nat7, b6, b3
+        ),
+        "minor" to ConoscopicModalProfile(
+            canonicalScale = "minor",
+            brightnessSteps = -3.0f,
+            brightnessNormalized = -0.60f,
+            defaultOpticSign = -1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(8, 3, 10) // b6, b3, b7
+        ),
+        "phrygianDominant" to ConoscopicModalProfile(
+            canonicalScale = "phrygianDominant",
+            brightnessSteps = -3.5f,
+            brightnessNormalized = -0.70f,
+            defaultOpticSign = 1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(1, 4, 8) // b2, nat3, b6
+        ),
+        "phrygian" to ConoscopicModalProfile(
+            canonicalScale = "phrygian",
+            brightnessSteps = -4.0f,
+            brightnessNormalized = -0.80f,
+            defaultOpticSign = -1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(1, 8) // b2, b6
+        ),
+        "locrian" to ConoscopicModalProfile(
+            canonicalScale = "locrian",
+            brightnessSteps = -5.0f,
+            brightnessNormalized = -1.0f,
+            defaultOpticSign = -1f,
+            hasDiatonicLeadingTone = false,
+            characteristicSemitones = intArrayOf(6, 1) // b5, b2
+        )
+    )
+
+    fun modalProfileForScale(scale: String): ConoscopicModalProfile {
+        val canonical = canonicalScaleName(scale)
+        return MODAL_PROFILES[canonical] ?: MODAL_PROFILES.getValue("major")
+    }
+
     fun midiToAcousticFrequencyHz(midiNote: Double): Double =
         440.0 * 2.0.pow((midiNote - 69.0) / 12.0)
 
@@ -198,22 +299,30 @@ internal object ConoscopicOptics {
     fun consonanceNormalized(lcm: Int): Float =
         (ln(lcm.coerceAtLeast(1).toDouble()) / LN_MAX_LCM).toFloat().coerceIn(0f, 1f)
 
+    /**
+     * Maps a musical pitch to its visible optical frequency in THz while preserving exact
+     * musical-to-optical frequency ratios (`nu_k / nu_tonic = 2^(Delta / 12)`):
+     * - [ConoscopicFrequencyMode.OCTAVE_FOLDED]: anchors the active mode's tonic (`Delta = 0`) at
+     *   [CONOSCOPIC_TONIC_ANCHOR_THZ] (`405 THz`, ruby red) across `[405, 765] THz`.
+     * - [ConoscopicFrequencyMode.REGISTER_MAPPED]: spans ±2 octaves around [tonicAnchorMidi]
+     *   monotonically across `[420, 720] THz`.
+     */
     fun midiToOpticalFrequencyTHz(
         midiNote: Int,
-        mode: ConoscopicFrequencyMode
+        mode: ConoscopicFrequencyMode,
+        semitonesFromTonic: Int = Math.floorMod(midiNote, 12),
+        tonicAnchorMidi: Int = 60
     ): Float {
         return when (mode) {
             ConoscopicFrequencyMode.OCTAVE_FOLDED -> {
-                var freqTHz = midiToAcousticFrequencyHz(midiNote.toDouble()) * 1.099511627776 // Hz * 2^40 / 1e12
-                while (freqTHz < CONOSCOPIC_OCTAVE_MIN_THZ) freqTHz *= 2.0
-                while (freqTHz >= CONOSCOPIC_OCTAVE_MAX_THZ) freqTHz *= 0.5
-                freqTHz.toFloat()
+                val semi = Math.floorMod(semitonesFromTonic, 12)
+                (CONOSCOPIC_TONIC_ANCHOR_THZ.toDouble() * 2.0.pow(semi / 12.0)).toFloat()
             }
 
             ConoscopicFrequencyMode.REGISTER_MAPPED -> {
-                val t = ((midiNote.toFloat() - CONOSCOPIC_REGISTER_MIN_MIDI) /
-                    (CONOSCOPIC_REGISTER_MAX_MIDI - CONOSCOPIC_REGISTER_MIN_MIDI))
-                    .coerceIn(0f, 1f)
+                val minMidi = tonicAnchorMidi.toFloat() - 24f
+                val maxMidi = tonicAnchorMidi.toFloat() + 24f
+                val t = ((midiNote.toFloat() - minMidi) / (maxMidi - minMidi)).coerceIn(0f, 1f)
                 val logRatio = ln((CONOSCOPIC_REGISTER_MAX_THZ / CONOSCOPIC_REGISTER_MIN_THZ).toDouble())
                 (CONOSCOPIC_REGISTER_MIN_THZ * exp(t * logRatio)).toFloat()
             }
@@ -284,41 +393,54 @@ internal object ConoscopicOptics {
         scaleDegreeNum: Int,
         isChromatic: Boolean,
         scheme: ConoscopicColorScheme,
-        consonanceNormalizedOverride: Float? = null
+        consonanceNormalizedOverride: Float? = null,
+        modalAlteration: Int = 0,
+        modalBrightness: Float = 0f
     ): LinearRgb = when (scheme) {
         ConoscopicColorScheme.SPECTRUM,
         ConoscopicColorScheme.MICHEL_LEVY -> wavelengthNmToLinearRgb(wavelengthNm)
 
         ConoscopicColorScheme.CONSONANCE -> {
-            val t = consonanceNormalizedOverride
+            val baseT = consonanceNormalizedOverride
                 ?: consonanceNormalized(justIntonationLcm(semitonesFromTonic))
-            consonanceColorForNormalized(t)
+            val effectiveT = if (isChromatic) (baseT + 0.08f).coerceIn(0f, 1f) else baseT
+            consonanceColorForNormalized(effectiveT)
         }
 
-        ConoscopicColorScheme.SACRED_DEGREE -> sacredDegreeLinearRgb(scaleDegreeNum, isChromatic)
+        ConoscopicColorScheme.SACRED_DEGREE -> sacredDegreeLinearRgb(
+            scaleDegreeNum = scaleDegreeNum,
+            modalAlteration = modalAlteration,
+            isChromatic = isChromatic
+        )
 
         ConoscopicColorScheme.AURORA -> {
-            val t = ((freqTHz - CONOSCOPIC_OCTAVE_MIN_THZ) /
+            val baseT = ((freqTHz - CONOSCOPIC_OCTAVE_MIN_THZ) /
                 (CONOSCOPIC_OCTAVE_MAX_THZ - CONOSCOPIC_OCTAVE_MIN_THZ)).coerceIn(0f, 1f)
+            val t = (baseT + modalBrightness * 0.08f).coerceIn(0f, 1f)
             sampleSrgbRampToLinear(AURORA_STOPS, t)
         }
 
         ConoscopicColorScheme.SODIUM -> {
-            val t = ((freqTHz - CONOSCOPIC_OCTAVE_MIN_THZ) /
+            val baseT = ((freqTHz - CONOSCOPIC_OCTAVE_MIN_THZ) /
                 (CONOSCOPIC_OCTAVE_MAX_THZ - CONOSCOPIC_OCTAVE_MIN_THZ)).coerceIn(0f, 1f)
+            val t = (baseT + modalBrightness * 0.06f).coerceIn(0f, 1f)
             balanceLinearRgb(
                 rIn = 1.0,
-                gIn = 0.56 + 0.16 * t,
-                bIn = 0.04 + 0.07 * t
+                gIn = 0.54 + 0.20 * t,
+                bIn = 0.03 + 0.09 * t
             )
         }
     }
 
     /**
      * Builds an 8-band broadband D65 white-light continuum (`435..666 nm`) dynamically sculpted by
-     * the sounding musical optical frequencies in [anchorLines].
+     * the tonic-anchored sounding musical optical frequencies in [anchorLines] and gently biased
+     * by [modalBrightness] (`+1` Lydian brighter cool order, `-1` Locrian richer warm order).
      */
-    fun buildMichelLevyContinuum(anchorLines: List<ConoscopicSpectralLine>): List<ConoscopicSpectralLine> {
+    fun buildMichelLevyContinuum(
+        anchorLines: List<ConoscopicSpectralLine>,
+        modalBrightness: Float = 0f
+    ): List<ConoscopicSpectralLine> {
         if (anchorLines.isEmpty()) return emptyList()
         val rawWeights = FloatArray(MICHEL_LEVY_WAVELENGTHS_NM.size)
         var total = 0f
@@ -330,7 +452,8 @@ internal object ConoscopicOptics {
                 val diff = (bandFreq - anchor.opticalFrequencyTHz) / 68f
                 resonance += anchor.weight * exp(-0.5f * diff * diff)
             }
-            val w = MICHEL_LEVY_D65_WEIGHTS[i] * (0.44f + 0.85f * resonance)
+            val modalTilt = (1f + modalBrightness * (0.14f - i * 0.04f)).coerceIn(0.72f, 1.28f)
+            val w = MICHEL_LEVY_D65_WEIGHTS[i] * modalTilt * (0.44f + 0.85f * resonance)
             rawWeights[i] = w
             total += w
         }
@@ -359,14 +482,22 @@ internal object ConoscopicOptics {
         mode: ConoscopicFrequencyMode,
         isMelody: Boolean = false,
         scheme: ConoscopicColorScheme = ConoscopicColorScheme.SPECTRUM,
-        semitonesFromTonic: Int = 0,
+        semitonesFromTonic: Int = Math.floorMod(midiNote, 12),
+        tonicAnchorMidi: Int = 60,
         scaleDegreeNum: Int = 1,
         scaleDegreeLabel: String = "",
+        modalAlteration: Int = 0,
         isChromatic: Boolean = false,
+        modalBrightness: Float = 0f,
         consonanceNormalizedOverride: Float? = null,
         consonanceLcmOverride: Int? = null
     ): ConoscopicSpectralLine {
-        val freq = midiToOpticalFrequencyTHz(midiNote, mode)
+        val freq = midiToOpticalFrequencyTHz(
+            midiNote = midiNote,
+            mode = mode,
+            semitonesFromTonic = semitonesFromTonic,
+            tonicAnchorMidi = tonicAnchorMidi
+        )
         val wl = opticalFrequencyToWavelengthNm(freq)
         val rgb = colorForSpectralLine(
             freqTHz = freq,
@@ -375,7 +506,9 @@ internal object ConoscopicOptics {
             scaleDegreeNum = scaleDegreeNum,
             isChromatic = isChromatic,
             scheme = scheme,
-            consonanceNormalizedOverride = consonanceNormalizedOverride
+            consonanceNormalizedOverride = consonanceNormalizedOverride,
+            modalAlteration = modalAlteration,
+            modalBrightness = modalBrightness
         )
         val lcm = if (scheme == ConoscopicColorScheme.CONSONANCE) {
             consonanceLcmOverride ?: justIntonationLcm(semitonesFromTonic)
@@ -397,7 +530,11 @@ internal object ConoscopicOptics {
         )
     }
 
-    private fun sacredDegreeLinearRgb(scaleDegreeNum: Int, isChromatic: Boolean): LinearRgb {
+    private fun sacredDegreeLinearRgb(
+        scaleDegreeNum: Int,
+        modalAlteration: Int,
+        isChromatic: Boolean
+    ): LinearRgb {
         val deg = scaleDegreeNum.coerceIn(1, 7)
         val primary = auralScaleDegreeColor(deg) ?: androidx.compose.ui.graphics.Color.White
         var r = primary.red.toDouble().pow(2.2)
@@ -408,11 +545,23 @@ internal object ConoscopicOptics {
             g += 0.08
             r *= 0.65
         }
+        if (modalAlteration < 0) {
+            val prevDeg = if (deg == 1) 7 else deg - 1
+            val prev = auralScaleDegreeColor(prevDeg) ?: primary
+            r = r * 0.72 + prev.red.toDouble().pow(2.2) * 0.28
+            g = g * 0.72 + prev.green.toDouble().pow(2.2) * 0.28
+            b = b * 0.72 + prev.blue.toDouble().pow(2.2) * 0.28
+        } else if (modalAlteration > 0) {
+            val nextDeg = (deg % 7) + 1
+            val next = auralScaleDegreeColor(nextDeg) ?: primary
+            r = r * 0.70 + next.red.toDouble().pow(2.2) * 0.30
+            g = g * 0.70 + next.green.toDouble().pow(2.2) * 0.30
+            b = b * 0.70 + next.blue.toDouble().pow(2.2) * 0.30
+        }
         if (isChromatic) {
-            val next = auralScaleDegreeColor((deg % 7) + 1) ?: primary
-            r = r * 0.70 + next.red.toDouble().pow(2.2) * 0.24 + 0.06
-            g = g * 0.70 + next.green.toDouble().pow(2.2) * 0.24 + 0.06
-            b = b * 0.70 + next.blue.toDouble().pow(2.2) * 0.24 + 0.06
+            r = r * 0.86 + 0.14
+            g = g * 0.86 + 0.14
+            b = b * 0.86 + 0.14
         }
         return balanceLinearRgb(r, g, b)
     }

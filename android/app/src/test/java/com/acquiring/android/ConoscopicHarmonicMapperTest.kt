@@ -173,10 +173,13 @@ class ConoscopicHarmonicMapperTest {
     }
 
     @Test
-    fun rootOnlyModeAndTransposeUpdateOpticalSpectrumAccurately() {
+    fun rootOnlyModeAndTransposeUpdatePitchLabelsWhileKeepingTonicAnchoredOpticalSpectrum() {
         val section = sectionInKey(
             "C", "major",
-            listOf(chordJson(root = 1, beat = 1.0, type = 7, inversion = 0))
+            listOf(
+                chordJson(root = 1, beat = 1.0, type = 7, inversion = 0),
+                chordJson(root = 2, beat = 5.0, type = 5, inversion = 0)
+            )
         )
         val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
         val prefs = ConoscopicVisualPreferences(
@@ -196,15 +199,31 @@ class ConoscopicHarmonicMapperTest {
             data, beat = 1.5, globalTranspose = 2, isSimpleMode = true,
             useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
         )
+        val iiRootFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = true,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
 
         assertTrue("Full Cmaj7 should emit multiple lines", fullFrame.opticalState.lines.size >= 4)
         assertEquals("Root-only should emit a single root optical line", 1, rootFrame.opticalState.lines.size)
         assertEquals("C", rootFrame.opticalState.lines.single().pitchLabel)
         assertEquals("D", transposedRootFrame.opticalState.lines.single().pitchLabel)
+        // Vocal transposition preserves tonic-anchored functional optical frequency (1̂ stays at 405 THz)
+        assertEquals(
+            CONOSCOPIC_TONIC_ANCHOR_THZ,
+            rootFrame.opticalState.lines.single().opticalFrequencyTHz,
+            0.05f
+        )
+        assertEquals(
+            rootFrame.opticalState.lines.single().opticalFrequencyTHz,
+            transposedRootFrame.opticalState.lines.single().opticalFrequencyTHz,
+            0.01f
+        )
+        // Moving to scale degree 2̂ (ii) raises optical frequency by exact 2^(2/12) ratio
         assertTrue(
-            "Transposing C -> D (+2) raises optical frequency in octave window",
-            transposedRootFrame.opticalState.lines.single().opticalFrequencyTHz >
-                rootFrame.opticalState.lines.single().opticalFrequencyTHz
+            "Moving from 1̂ to 2̂ raises tonic-anchored optical frequency",
+            iiRootFrame.opticalState.lines.single().opticalFrequencyTHz >
+                rootFrame.opticalState.lines.single().opticalFrequencyTHz * 1.11f
         )
     }
 
@@ -594,6 +613,198 @@ class ConoscopicHarmonicMapperTest {
             arpeggiateCycles = 0.0
         )
         assertEquals(4, fullChordFrame.hudLines.size)
+    }
+
+    @Test
+    fun parallelModesUpdateColorsLabelsAndOpticalGeometryAcrossAllSchemes() {
+        val cMajData = ConoscopicHarmonicMapper.buildSectionData(
+            sectionInKey("C", "major", listOf(chordJson(root = 1, beat = 1.0, type = 5))),
+            emptyList()
+        )
+        val cMinData = ConoscopicHarmonicMapper.buildSectionData(
+            sectionInKey("C", "minor", listOf(chordJson(root = 1, beat = 1.0, type = 5))),
+            emptyList()
+        )
+        val cLydData = ConoscopicHarmonicMapper.buildSectionData(
+            sectionInKey("C", "lydian", listOf(chordJson(root = 2, beat = 1.0, type = 5))), // II = D-F#-A (#4)
+            emptyList()
+        )
+        val cLocData = ConoscopicHarmonicMapper.buildSectionData(
+            sectionInKey("C", "locrian", listOf(chordJson(root = 1, beat = 1.0, type = 5))), // i° = C-Eb-Gb (b5 tritone)
+            emptyList()
+        )
+
+        val degreePrefs = ConoscopicVisualPreferences(
+            colorScheme = ConoscopicColorScheme.SACRED_DEGREE,
+            includeMelody = false
+        )
+        val majI = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            cMajData, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = degreePrefs
+        )
+        val minI = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            cMinData, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = degreePrefs
+        )
+        val lydII = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            cLydData, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = degreePrefs
+        )
+        val locI = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            cLocData, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = degreePrefs
+        )
+
+        // Modal degree badges reflect exact parallel-mode alterations
+        assertEquals(setOf("1̂", "3̂", "5̂"), majI.hudLines.map { it.scaleDegreeLabel }.toSet())
+        assertEquals(setOf("1̂", "♭3̂", "5̂"), minI.hudLines.map { it.scaleDegreeLabel }.toSet())
+        assertTrue("Lydian II should carry ♯4̂ badge", lydII.hudLines.any { it.scaleDegreeLabel == "♯4̂" })
+        assertTrue("Locrian i° should carry ♭5̂ badge", locI.hudLines.any { it.scaleDegreeLabel == "♭5̂" })
+
+        // Parallel mode geometry: Major I (+1, 2V=0) vs Minor i (-1, 2V=0) vs Locrian i° (-1, wide 2V tritone split!)
+        assertEquals(1f, majI.opticSign, 1e-4f)
+        assertEquals(0f, majI.opticAxialAngle2VDeg, 0.01f)
+        assertEquals(-1f, minI.opticSign, 1e-4f)
+        assertEquals(0f, minI.opticAxialAngle2VDeg, 0.01f)
+        assertEquals(-1f, locI.opticSign, 1e-4f)
+        assertTrue("Locrian i° contains b5 tritone and must split melatopes widely", locI.opticAxialAngle2VDeg >= 46f)
+        assertTrue("Lydian II (#4) must split melatopes wider than neutral triad", lydII.opticAxialAngle2VDeg >= 28f)
+
+        // Parallel Major I vs Minor i must produce distinct 3rd colors across Consonance, Spectrum, Degree, Aurora
+        for (scheme in listOf(
+            ConoscopicColorScheme.CONSONANCE,
+            ConoscopicColorScheme.SPECTRUM,
+            ConoscopicColorScheme.SACRED_DEGREE,
+            ConoscopicColorScheme.AURORA
+        )) {
+            val p = ConoscopicVisualPreferences(colorScheme = scheme, includeMelody = false)
+            val majLine3 = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                cMajData, 1.5, 0, false, false, 0.5f, p
+            ).hudLines.first { it.scaleDegreeLabel == "3̂" }
+            val minLine3 = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                cMinData, 1.5, 0, false, false, 0.5f, p
+            ).hudLines.first { it.scaleDegreeLabel == "♭3̂" }
+            val rgbDiff = kotlin.math.abs(majLine3.linearR - minLine3.linearR) +
+                kotlin.math.abs(majLine3.linearG - minLine3.linearG) +
+                kotlin.math.abs(majLine3.linearB - minLine3.linearB)
+            assertTrue("Expected parallel Major 3̂ vs Minor ♭3̂ to differ visibly in $scheme (diff=$rgbDiff)", rgbDiff > 0.08f)
+        }
+    }
+
+    @Test
+    fun relativeModesAndLockInMajorUpdateAllSixSchemesAndAllGeometryVariables() {
+        val section = sectionInKey(
+            "A", "minor",
+            listOf(
+                chordJson(root = 1, beat = 1.0, type = 5), // i = Am (vi in C major)
+                chordJson(root = 3, beat = 5.0, type = 5)  // III = C (I in C major)
+            )
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val basePrefs = ConoscopicVisualPreferences(includeMelody = false)
+
+        val amUnlocked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = basePrefs
+        )
+        val amLocked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = true, melodyChordBalance = 0.5f, preferences = basePrefs
+        )
+        val cUnlocked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = basePrefs
+        )
+        val cLocked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = true, melodyChordBalance = 0.5f, preferences = basePrefs
+        )
+
+        // Effective scale switches from minor -> major
+        assertEquals("minor", amUnlocked.effectiveScale)
+        assertEquals("major", amLocked.effectiveScale)
+
+        // Unlocked in A minor: Am (i) is uniaxial home (2V=0, alpha=0); C (III) is biaxial
+        assertEquals(0f, amUnlocked.opticAxialAngle2VDeg, 0.01f)
+        assertEquals(0f, amUnlocked.stageAngleDeg, 0.01f)
+        assertTrue("III (C) in A minor must be biaxial", cUnlocked.opticAxialAngle2VDeg >= 18f)
+        assertTrue("III (C) in A minor must be rotated away from 0 deg", cUnlocked.stageAngleDeg != 0f)
+
+        // Locked in Major (C major): C (I) snaps to uniaxial home (2V=0, alpha=0); Am (vi) opens biaxial
+        assertEquals(0f, cLocked.opticAxialAngle2VDeg, 0.01f)
+        assertEquals(0f, cLocked.stageAngleDeg, 0.01f)
+        assertTrue("Am (vi) when locked in C major must open biaxial melatopes", amLocked.opticAxialAngle2VDeg >= 18f)
+        assertTrue("Am (vi) when locked in C major must rotate away from 0 deg", amLocked.stageAngleDeg != 0f)
+
+        // Degree badges re-anchor cleanly (A: 1̂ -> 6̂; C: ♭3̂ -> 1̂)
+        assertEquals("1̂", amUnlocked.hudLines.first { it.pitchLabel == "A" }.scaleDegreeLabel)
+        assertEquals("6̂", amLocked.hudLines.first { it.pitchLabel == "A" }.scaleDegreeLabel)
+        assertEquals("♭3̂", amUnlocked.hudLines.first { it.pitchLabel == "C" }.scaleDegreeLabel)
+        assertEquals("1̂", amLocked.hudLines.first { it.pitchLabel == "C" }.scaleDegreeLabel)
+
+        // ALL SIX color schemes must visibly respond to toggling Lock in Major!
+        for (scheme in ConoscopicColorScheme.entries) {
+            val prefs = ConoscopicVisualPreferences(colorScheme = scheme, includeMelody = false)
+            val unlocked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                data, 1.5, 0, false, false, 0.5f, prefs
+            )
+            val locked = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                data, 1.5, 0, false, true, 0.5f, prefs
+            )
+            val delta = unlocked.opticalState.lines.zip(locked.opticalState.lines).sumOf { (u, l) ->
+                (kotlin.math.abs(u.linearR - l.linearR) +
+                    kotlin.math.abs(u.linearG - l.linearG) +
+                    kotlin.math.abs(u.linearB - l.linearB) +
+                    kotlin.math.abs(u.weight - l.weight) +
+                    kotlin.math.abs(u.opticalFrequencyTHz - l.opticalFrequencyTHz) / 100f).toDouble()
+            }
+            assertTrue("Expected Lock in Major to update optical spectrum/colors in $scheme (delta=$delta)", delta > 0.05)
+        }
+    }
+
+    @Test
+    fun midSectionParallelAndRelativeModulationUpdatesInstantaneousModeAndCache() {
+        val metadata = buildJsonObject {
+            put("keys", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("tonic", "C"); put("scale", "major") })
+                add(buildJsonObject { put("beat", 5); put("tonic", "C"); put("scale", "minor") })
+                add(buildJsonObject { put("beat", 9); put("tonic", "Eb"); put("scale", "major") })
+            })
+            put("tempos", buildJsonArray { add(buildJsonObject { put("beat", 1); put("bpm", 120) }) })
+            put("meters", buildJsonArray { add(buildJsonObject { put("beat", 1); put("numBeats", 4); put("beatUnit", 1) }) })
+            put("endBeat", 13)
+        }
+        val section = ExtractedSection(
+            sectionName = "Modulating",
+            chords = listOf(
+                chordJson(root = 1, beat = 1.0, duration = 4.0, type = 5), // C major I
+                chordJson(root = 1, beat = 5.0, duration = 4.0, type = 5), // C minor i (parallel)
+                chordJson(root = 1, beat = 9.0, duration = 4.0, type = 5)  // Eb major I (relative to C minor)
+            ),
+            notes = buildJsonArray {},
+            metadata = metadata
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val prefs = ConoscopicVisualPreferences(colorScheme = ConoscopicColorScheme.SPECTRUM, includeMelody = false)
+        val cache = ConoscopicTargetCache(ConoscopicLayerTarget.CHORD_ONLY)
+
+        val fMaj = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 1.5, 0, false, false, 0.5f, prefs)
+        val fMin = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 5.5, 0, false, false, 0.5f, prefs)
+        val fEb = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 9.5, 0, false, false, 0.5f, prefs)
+
+        assertEquals("major", fMaj.effectiveScale)
+        assertEquals("minor", fMin.effectiveScale)
+        assertEquals("major", fEb.effectiveScale)
+        assertEquals(1f, fMaj.opticSign, 1e-4f)
+        assertEquals(-1f, fMin.opticSign, 1e-4f)
+        assertEquals(1f, fEb.opticSign, 1e-4f)
+
+        val sMaj = cache.targetStateAtBeat(data, 1.5, 0, false, false, 0.5f, prefs, isPlaying = true)
+        val sMin = cache.targetStateAtBeat(data, 5.5, 0, false, false, 0.5f, prefs, isPlaying = true)
+        val sEb = cache.targetStateAtBeat(data, 9.5, 0, false, false, 0.5f, prefs, isPlaying = true)
+        assertEquals(1f, sMaj.opticSign, 1e-4f)
+        assertEquals(-1f, sMin.opticSign, 1e-4f)
+        assertEquals(1f, sEb.opticSign, 1e-4f)
     }
 
     @Test

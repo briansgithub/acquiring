@@ -245,6 +245,7 @@ internal fun ConoscopicPlaybackPage(
                     frameClock = frameClock,
                     evaluateOpticalState = evaluateOpticalState,
                     preferences = preferences,
+                    effectiveScale = hudFrame.effectiveScale,
                     maxSize = 400.dp,
                     description = "Conoscopic interference pattern. Tap to toggle optical readout.",
                     testTag = CONOSCOPIC_APERTURE_TEST_TAG,
@@ -492,6 +493,7 @@ private fun ConoscopicSplitPanel(
                     frameClock = frameClock,
                     evaluateOpticalState = evaluateState,
                     preferences = preferences,
+                    effectiveScale = hudFrame.effectiveScale,
                     maxSize = maxApertureSize,
                     description = "$roleLabel conoscopic interference pattern. Tap to toggle optical readout.",
                     testTag = apertureTestTag,
@@ -631,11 +633,15 @@ private fun ConoscopicApertureDisc(
     frameClock: State<Long>,
     evaluateOpticalState: (Long) -> ConoscopicOpticalState,
     preferences: ConoscopicVisualPreferences,
+    effectiveScale: String,
     maxSize: Dp,
     description: String,
     testTag: String,
     onClick: () -> Unit
 ) {
+    val modeRimColor = remember(effectiveScale) {
+        mixTowardWhite(ringModeColor(effectiveScale), 0.25f)
+    }
     Box(
         modifier = Modifier
             .sizeIn(maxWidth = maxSize, maxHeight = maxSize)
@@ -644,8 +650,8 @@ private fun ConoscopicApertureDisc(
             .clip(CircleShape)
             .background(CONOSCOPIC_APERTURE_BG)
             .border(
-                width = 1.5.dp,
-                color = Color.White.copy(alpha = 0.24f),
+                width = 2.dp,
+                color = modeRimColor.copy(alpha = 0.52f),
                 shape = CircleShape
             )
             .clickable(onClick = onClick)
@@ -668,7 +674,7 @@ private fun ConoscopicApertureDisc(
             val cy = size.height * 0.5f
             val tickLen = 6.dp.toPx()
             val stroke = 1.2.dp.toPx()
-            val tickColor = Color.White.copy(alpha = 0.42f)
+            val tickColor = modeRimColor.copy(alpha = 0.58f)
             drawLine(tickColor, Offset(cx, 0f), Offset(cx, tickLen), stroke)
             drawLine(tickColor, Offset(cx, size.height - tickLen), Offset(cx, size.height), stroke)
             drawLine(tickColor, Offset(0f, cy), Offset(tickLen, cy), stroke)
