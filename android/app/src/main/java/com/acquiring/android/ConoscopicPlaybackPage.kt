@@ -71,7 +71,13 @@ internal const val CONOSCOPIC_PAGE_TEST_TAG = "ConoscopicPlaybackPage"
 internal const val CONOSCOPIC_APERTURE_TEST_TAG = "ConoscopicAperture"
 internal const val CONOSCOPIC_MELODY_APERTURE_TEST_TAG = "ConoscopicMelodyAperture"
 internal const val CONOSCOPIC_CHORD_APERTURE_TEST_TAG = "ConoscopicChordAperture"
+internal const val CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG = "ConoscopicCrystalStage"
+internal const val CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG = "ConoscopicMelodyCrystal"
+internal const val CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG = "ConoscopicChordCrystal"
+internal const val CONOSCOPIC_MINERAL_BADGE_TEST_TAG = "ConoscopicMineralBadge"
 internal const val CONOSCOPIC_HUD_TEST_TAG = "ConoscopicHud"
+internal const val CONOSCOPIC_STAGE_MODE_TEST_TAG = "ConoscopicStageMode"
+internal const val CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG = "ConoscopicCrystalStyle"
 internal const val CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG = "ConoscopicSplitToggle"
 internal const val CONOSCOPIC_COLOR_SCHEME_TEST_TAG = "ConoscopicColorScheme"
 internal const val CONOSCOPIC_BANDS_MODE_TEST_TAG = "ConoscopicBandsMode"
@@ -112,6 +118,7 @@ internal fun ConoscopicPlaybackPage(
     evaluateChordState: ((Long) -> ConoscopicOpticalState)? = null,
     melodyHudFrame: ConoscopicHarmonicFrame? = null,
     chordHudFrame: ConoscopicHarmonicFrame? = null,
+    isPlaying: Boolean = false,
     errorMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -136,6 +143,7 @@ internal fun ConoscopicPlaybackPage(
         chordHudFrameState = chordHudState,
         effectiveScaleState = effectiveScaleState,
         preferences = preferences,
+        isPlaying = isPlaying,
         onPreferencesChange = onPreferencesChange,
         onScrub = onScrub,
         onScrubFinished = onScrubFinished,
@@ -164,6 +172,7 @@ internal fun ConoscopicLivePlaybackPage(
     chordHudFrameState: State<ConoscopicHarmonicFrame?>,
     effectiveScaleState: State<String>,
     preferences: ConoscopicVisualPreferences,
+    isPlaying: Boolean = false,
     onPreferencesChange: (ConoscopicVisualPreferences) -> Unit,
     onScrub: (Double) -> Unit,
     onScrubFinished: () -> Unit,
@@ -187,6 +196,7 @@ internal fun ConoscopicLivePlaybackPage(
         chordHudFrameState = chordHudFrameState,
         effectiveScaleState = effectiveScaleState,
         preferences = preferences,
+        isPlaying = isPlaying,
         onPreferencesChange = onPreferencesChange,
         onScrub = onScrub,
         onScrubFinished = onScrubFinished,
@@ -213,6 +223,7 @@ private fun ConoscopicPlaybackPageContent(
     chordHudFrameState: State<ConoscopicHarmonicFrame?>,
     effectiveScaleState: State<String>,
     preferences: ConoscopicVisualPreferences,
+    isPlaying: Boolean,
     onPreferencesChange: (ConoscopicVisualPreferences) -> Unit,
     onScrub: (Double) -> Unit,
     onScrubFinished: () -> Unit,
@@ -224,6 +235,16 @@ private fun ConoscopicPlaybackPageContent(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     var colorMenuExpanded by rememberSaveable { mutableStateOf(false) }
 
+    val nextStageMode = when (preferences.stageMode) {
+        ConoscopicStageMode.OPTICS -> ConoscopicStageMode.CRYSTAL
+        ConoscopicStageMode.CRYSTAL -> ConoscopicStageMode.BOTH
+        ConoscopicStageMode.BOTH -> ConoscopicStageMode.OPTICS
+    }
+    val nextCrystalStyle = when (preferences.crystalStyle) {
+        CrystalVisualStyle.GEM_3D -> CrystalVisualStyle.LATTICE
+        CrystalVisualStyle.LATTICE -> CrystalVisualStyle.SPECIMEN
+        CrystalVisualStyle.SPECIMEN -> CrystalVisualStyle.GEM_3D
+    }
     val nextCompensator = when (preferences.compensator) {
         ConoscopicCompensator.OFF -> ConoscopicCompensator.FULL_WAVE_GYPSUM
         ConoscopicCompensator.FULL_WAVE_GYPSUM -> ConoscopicCompensator.QUARTER_WAVE_MICA
@@ -241,6 +262,7 @@ private fun ConoscopicPlaybackPageContent(
     }
     val hasSplitEvaluators = (evaluateMutableMelodyState != null && evaluateMutableChordState != null) ||
         (evaluateMelodyState != null && evaluateChordState != null)
+    val isSingleLayout = preferences.stageMode == ConoscopicStageMode.BOTH || !preferences.splitChordAndMelody
 
     Column(
         modifier = modifier
@@ -251,7 +273,7 @@ private fun ConoscopicPlaybackPageContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (preferences.showHud && !preferences.splitChordAndMelody) {
+        if (preferences.showHud && isSingleLayout) {
             ConoscopicHarmonyHeaderHost(
                 hudFrameState = hudFrameState,
                 colorScheme = preferences.colorScheme,
@@ -261,119 +283,319 @@ private fun ConoscopicPlaybackPageContent(
             )
         }
 
-        // Main optical stage: either Single combined aperture or Split binocular (Melody + Chord)
-        if (preferences.splitChordAndMelody && hasSplitEvaluators) {
-            if (isLandscape) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ConoscopicSplitPanel(
-                        roleLabel = "MELODY",
-                        frameClock = frameClock,
-                        evaluateState = evaluateMelodyState,
-                        evaluateMutableState = evaluateMutableMelodyState,
-                        hudFrameState = melodyHudFrameState,
-                        effectiveScaleState = effectiveScaleState,
-                        preferences = preferences,
-                        isMelodyPanel = true,
-                        maxApertureSize = 320.dp,
-                        apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
-                        onTapAperture = toggleHud,
+        // Main visualizer stage: Optics (interference), Crystal (reverse-engineered), or Both (Pattern + Crystal)
+        when (preferences.stageMode) {
+            ConoscopicStageMode.OPTICS -> {
+                if (preferences.splitChordAndMelody && hasSplitEvaluators) {
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ConoscopicSplitPanel(
+                                roleLabel = "MELODY",
+                                frameClock = frameClock,
+                                evaluateState = evaluateMelodyState,
+                                evaluateMutableState = evaluateMutableMelodyState,
+                                hudFrameState = melodyHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = true,
+                                maxApertureSize = 320.dp,
+                                apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
+                                onTapAperture = toggleHud,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                            ConoscopicSplitPanel(
+                                roleLabel = "CHORDS",
+                                frameClock = frameClock,
+                                evaluateState = evaluateChordState,
+                                evaluateMutableState = evaluateMutableChordState,
+                                hudFrameState = chordHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = false,
+                                maxApertureSize = 320.dp,
+                                apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
+                                onTapAperture = toggleHud,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ConoscopicSplitPanel(
+                                roleLabel = "MELODY",
+                                frameClock = frameClock,
+                                evaluateState = evaluateMelodyState,
+                                evaluateMutableState = evaluateMutableMelodyState,
+                                hudFrameState = melodyHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = true,
+                                maxApertureSize = 240.dp,
+                                apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
+                                onTapAperture = toggleHud,
+                                modifier = Modifier
+                                    .weight(0.44f)
+                                    .fillMaxWidth()
+                            )
+                            ConoscopicSplitPanel(
+                                roleLabel = "CHORDS",
+                                frameClock = frameClock,
+                                evaluateState = evaluateChordState,
+                                evaluateMutableState = evaluateMutableChordState,
+                                hudFrameState = chordHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = false,
+                                maxApertureSize = 285.dp,
+                                apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
+                                onTapAperture = toggleHud,
+                                modifier = Modifier
+                                    .weight(0.56f)
+                                    .fillMaxWidth()
+                            )
+                        }
+                    }
+                } else {
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
-                    )
-                    ConoscopicSplitPanel(
-                        roleLabel = "CHORDS",
-                        frameClock = frameClock,
-                        evaluateState = evaluateChordState,
-                        evaluateMutableState = evaluateMutableChordState,
-                        hudFrameState = chordHudFrameState,
-                        effectiveScaleState = effectiveScaleState,
-                        preferences = preferences,
-                        isMelodyPanel = false,
-                        maxApertureSize = 320.dp,
-                        apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
-                        onTapAperture = toggleHud,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    ConoscopicSplitPanel(
-                        roleLabel = "MELODY",
-                        frameClock = frameClock,
-                        evaluateState = evaluateMelodyState,
-                        evaluateMutableState = evaluateMutableMelodyState,
-                        hudFrameState = melodyHudFrameState,
-                        effectiveScaleState = effectiveScaleState,
-                        preferences = preferences,
-                        isMelodyPanel = true,
-                        maxApertureSize = 240.dp,
-                        apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
-                        onTapAperture = toggleHud,
-                        modifier = Modifier
-                            .weight(0.44f)
                             .fillMaxWidth()
-                    )
-                    ConoscopicSplitPanel(
-                        roleLabel = "CHORDS",
+                            .padding(vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ConoscopicApertureDisc(
+                            frameClock = frameClock,
+                            evaluateOpticalState = evaluateOpticalState,
+                            evaluateMutableOpticalState = evaluateMutableOpticalState,
+                            preferences = preferences,
+                            effectiveScaleState = effectiveScaleState,
+                            maxSize = 400.dp,
+                            description = "Conoscopic interference pattern. Tap to toggle optical readout.",
+                            testTag = CONOSCOPIC_APERTURE_TEST_TAG,
+                            onClick = toggleHud
+                        )
+                    }
+                }
+            }
+
+            ConoscopicStageMode.CRYSTAL -> {
+                if (preferences.splitChordAndMelody && hasSplitEvaluators) {
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ConoscopicCrystalPanel(
+                                roleLabel = "MELODY",
+                                frameClock = frameClock,
+                                evaluateState = evaluateMelodyState,
+                                evaluateMutableState = evaluateMutableMelodyState,
+                                hudFrameState = melodyHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = true,
+                                isPlaying = isPlaying,
+                                crystalTestTag = CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG,
+                                onTapCrystal = toggleHud,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                            ConoscopicCrystalPanel(
+                                roleLabel = "CHORDS",
+                                frameClock = frameClock,
+                                evaluateState = evaluateChordState,
+                                evaluateMutableState = evaluateMutableChordState,
+                                hudFrameState = chordHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = false,
+                                isPlaying = isPlaying,
+                                crystalTestTag = CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG,
+                                onTapCrystal = toggleHud,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ConoscopicCrystalPanel(
+                                roleLabel = "MELODY",
+                                frameClock = frameClock,
+                                evaluateState = evaluateMelodyState,
+                                evaluateMutableState = evaluateMutableMelodyState,
+                                hudFrameState = melodyHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = true,
+                                isPlaying = isPlaying,
+                                crystalTestTag = CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG,
+                                onTapCrystal = toggleHud,
+                                modifier = Modifier
+                                    .weight(0.44f)
+                                    .fillMaxWidth()
+                            )
+                            ConoscopicCrystalPanel(
+                                roleLabel = "CHORDS",
+                                frameClock = frameClock,
+                                evaluateState = evaluateChordState,
+                                evaluateMutableState = evaluateMutableChordState,
+                                hudFrameState = chordHudFrameState,
+                                effectiveScaleState = effectiveScaleState,
+                                preferences = preferences,
+                                isMelodyPanel = false,
+                                isPlaying = isPlaying,
+                                crystalTestTag = CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG,
+                                onTapCrystal = toggleHud,
+                                modifier = Modifier
+                                    .weight(0.56f)
+                                    .fillMaxWidth()
+                            )
+                        }
+                    }
+                } else {
+                    ConoscopicCrystalStageCard(
                         frameClock = frameClock,
-                        evaluateState = evaluateChordState,
-                        evaluateMutableState = evaluateMutableChordState,
-                        hudFrameState = chordHudFrameState,
+                        evaluateState = evaluateOpticalState,
+                        evaluateMutableState = evaluateMutableOpticalState,
+                        hudFrameState = hudFrameState,
                         effectiveScaleState = effectiveScaleState,
                         preferences = preferences,
-                        isMelodyPanel = false,
-                        maxApertureSize = 285.dp,
-                        apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
-                        onTapAperture = toggleHud,
+                        isPlaying = isPlaying,
+                        crystalTestTag = CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG,
+                        onTapCrystal = toggleHud,
                         modifier = Modifier
-                            .weight(0.56f)
+                            .weight(1f)
                             .fillMaxWidth()
                     )
                 }
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                ConoscopicApertureDisc(
-                    frameClock = frameClock,
-                    evaluateOpticalState = evaluateOpticalState,
-                    evaluateMutableOpticalState = evaluateMutableOpticalState,
-                    preferences = preferences,
-                    effectiveScaleState = effectiveScaleState,
-                    maxSize = 400.dp,
-                    description = "Conoscopic interference pattern. Tap to toggle optical readout.",
-                    testTag = CONOSCOPIC_APERTURE_TEST_TAG,
-                    onClick = toggleHud
-                )
+
+            ConoscopicStageMode.BOTH -> {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ConoscopicApertureDisc(
+                                frameClock = frameClock,
+                                evaluateOpticalState = evaluateOpticalState,
+                                evaluateMutableOpticalState = evaluateMutableOpticalState,
+                                preferences = preferences,
+                                effectiveScaleState = effectiveScaleState,
+                                maxSize = 320.dp,
+                                description = "Conoscopic interference pattern. Tap to toggle optical readout.",
+                                testTag = CONOSCOPIC_APERTURE_TEST_TAG,
+                                onClick = toggleHud
+                            )
+                        }
+                        ConoscopicCrystalStageCard(
+                            frameClock = frameClock,
+                            evaluateState = evaluateOpticalState,
+                            evaluateMutableState = evaluateMutableOpticalState,
+                            hudFrameState = hudFrameState,
+                            effectiveScaleState = effectiveScaleState,
+                            preferences = preferences,
+                            isPlaying = isPlaying,
+                            crystalTestTag = CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG,
+                            onTapCrystal = toggleHud,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(0.46f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ConoscopicApertureDisc(
+                                frameClock = frameClock,
+                                evaluateOpticalState = evaluateOpticalState,
+                                evaluateMutableOpticalState = evaluateMutableOpticalState,
+                                preferences = preferences,
+                                effectiveScaleState = effectiveScaleState,
+                                maxSize = 250.dp,
+                                description = "Conoscopic interference pattern. Tap to toggle optical readout.",
+                                testTag = CONOSCOPIC_APERTURE_TEST_TAG,
+                                onClick = toggleHud
+                            )
+                        }
+                        ConoscopicCrystalStageCard(
+                            frameClock = frameClock,
+                            evaluateState = evaluateOpticalState,
+                            evaluateMutableState = evaluateMutableOpticalState,
+                            hudFrameState = hudFrameState,
+                            effectiveScaleState = effectiveScaleState,
+                            preferences = preferences,
+                            isPlaying = isPlaying,
+                            crystalTestTag = CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG,
+                            onTapCrystal = toggleHud,
+                            modifier = Modifier
+                                .weight(0.54f)
+                                .fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
 
-        if (preferences.showHud && !preferences.splitChordAndMelody) {
-            ConoscopicOpticalTelemetryHost(
-                hudFrameState = hudFrameState,
-                compensator = preferences.compensator,
-                modifier = Modifier.fillMaxWidth()
-            )
+        if (preferences.showHud && isSingleLayout) {
+            if (preferences.stageMode == ConoscopicStageMode.OPTICS) {
+                ConoscopicOpticalTelemetryHost(
+                    hudFrameState = hudFrameState,
+                    compensator = preferences.compensator,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                ConoscopicCrystalTelemetryHost(
+                    hudFrameState = hudFrameState,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         // Optical controls row
@@ -385,22 +607,48 @@ private fun ConoscopicPlaybackPageContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             ConoscopicControlChip(
-                label = if (preferences.splitChordAndMelody) "View: Split" else "View: Single",
-                active = preferences.splitChordAndMelody,
-                contentDesc = "Separate chord and melody visuals",
-                stateDesc = if (preferences.splitChordAndMelody) "Split" else "Single",
-                testTag = CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG,
+                label = "Stage: ${preferences.stageMode.label}",
+                active = preferences.stageMode != ConoscopicStageMode.OPTICS,
+                contentDesc = "Visualizer stage mode",
+                stateDesc = preferences.stageMode.label,
+                testTag = CONOSCOPIC_STAGE_MODE_TEST_TAG,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val nextSplit = !preferences.splitChordAndMelody
-                    onPreferencesChange(
-                        preferences.copy(
-                            splitChordAndMelody = nextSplit,
-                            includeMelody = if (nextSplit) true else preferences.includeMelody
-                        )
-                    )
+                    onPreferencesChange(preferences.copy(stageMode = nextStageMode))
                 }
             )
+            if (preferences.stageMode != ConoscopicStageMode.OPTICS) {
+                ConoscopicControlChip(
+                    label = "Look: ${preferences.crystalStyle.label}",
+                    active = preferences.crystalStyle != CrystalVisualStyle.GEM_3D,
+                    contentDesc = "Crystal rendering style",
+                    stateDesc = preferences.crystalStyle.label,
+                    testTag = CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPreferencesChange(preferences.copy(crystalStyle = nextCrystalStyle))
+                    }
+                )
+            }
+            if (preferences.stageMode != ConoscopicStageMode.BOTH) {
+                ConoscopicControlChip(
+                    label = if (preferences.splitChordAndMelody) "View: Split" else "View: Single",
+                    active = preferences.splitChordAndMelody,
+                    contentDesc = "Separate chord and melody visuals",
+                    stateDesc = if (preferences.splitChordAndMelody) "Split" else "Single",
+                    testTag = CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val nextSplit = !preferences.splitChordAndMelody
+                        onPreferencesChange(
+                            preferences.copy(
+                                splitChordAndMelody = nextSplit,
+                                includeMelody = if (nextSplit) true else preferences.includeMelody
+                            )
+                        )
+                    }
+                )
+            }
             Box {
                 ConoscopicControlChip(
                     label = "Color: ${preferences.colorScheme.label}",
@@ -1102,5 +1350,370 @@ private fun ConoscopicControlChip(
                 maxLines = 1
             )
         }
+    }
+}
+
+@Composable
+private fun ConoscopicCrystalStageCard(
+    frameClock: State<Long>,
+    evaluateState: ((Long) -> ConoscopicOpticalState)?,
+    evaluateMutableState: ((Long) -> ConoscopicMutableOpticalState)?,
+    hudFrameState: State<ConoscopicHarmonicFrame?>,
+    effectiveScaleState: State<String>,
+    preferences: ConoscopicVisualPreferences,
+    isPlaying: Boolean,
+    crystalTestTag: String,
+    onTapCrystal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val modeRimColor = mixTowardWhite(ringModeColor(effectiveScaleState.value), 0.25f)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CONOSCOPIC_APERTURE_BG,
+        border = BorderStroke(1.5.dp, modeRimColor.copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onTapCrystal)
+                    .testTag(crystalTestTag)
+                    .semantics {
+                        contentDescription = "Reverse-engineered 3D crystal visualizer. Tap to toggle readout."
+                        stateDescription = preferences.crystalStyle.label
+                        role = Role.Button
+                    }
+            ) {
+                if (preferences.crystalStyle == CrystalVisualStyle.SPECIMEN) {
+                    val frame = hudFrameState.value
+                    if (frame != null) {
+                        val crystal = remember(frame.opticalState) {
+                            CrystalReverseEngineer.invert(frame.opticalState)
+                        }
+                        CrystalSpecimenViewport(
+                            crystal = crystal,
+                            hudFrame = frame,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    CrystalViewportCanvas(
+                        frameClock = frameClock,
+                        evaluateOpticalState = evaluateState,
+                        evaluateMutableOpticalState = evaluateMutableState,
+                        effectiveScaleState = effectiveScaleState,
+                        crystalStyle = preferences.crystalStyle,
+                        isPlaying = isPlaying,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (preferences.showHud) {
+                ConoscopicCrystalOverlayBadgeHost(
+                    hudFrameState = hudFrameState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp, start = 10.dp, end = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConoscopicCrystalPanel(
+    roleLabel: String,
+    frameClock: State<Long>,
+    evaluateState: ((Long) -> ConoscopicOpticalState)?,
+    evaluateMutableState: ((Long) -> ConoscopicMutableOpticalState)?,
+    hudFrameState: State<ConoscopicHarmonicFrame?>,
+    effectiveScaleState: State<String>,
+    preferences: ConoscopicVisualPreferences,
+    isMelodyPanel: Boolean,
+    isPlaying: Boolean,
+    crystalTestTag: String,
+    onTapCrystal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val modeRimColor = mixTowardWhite(ringModeColor(effectiveScaleState.value), 0.25f)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CONOSCOPIC_APERTURE_BG,
+        border = BorderStroke(1.2.dp, modeRimColor.copy(alpha = 0.42f)),
+        modifier = modifier
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onTapCrystal)
+                    .testTag(crystalTestTag)
+                    .semantics {
+                        contentDescription = "$roleLabel reverse-engineered crystal. Tap to toggle readout."
+                        stateDescription = preferences.crystalStyle.label
+                        role = Role.Button
+                    }
+            ) {
+                if (preferences.crystalStyle == CrystalVisualStyle.SPECIMEN) {
+                    val frame = hudFrameState.value
+                    if (frame != null) {
+                        val crystal = remember(frame.opticalState) {
+                            CrystalReverseEngineer.invert(frame.opticalState)
+                        }
+                        CrystalSpecimenViewport(
+                            crystal = crystal,
+                            hudFrame = frame,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    CrystalViewportCanvas(
+                        frameClock = frameClock,
+                        evaluateOpticalState = evaluateState,
+                        evaluateMutableOpticalState = evaluateMutableState,
+                        effectiveScaleState = effectiveScaleState,
+                        crystalStyle = preferences.crystalStyle,
+                        isPlaying = isPlaying,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (preferences.showHud) {
+                ConoscopicCrystalPanelHudOverlay(
+                    roleLabel = roleLabel,
+                    hudFrameState = hudFrameState,
+                    isMelodyPanel = isMelodyPanel
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ConoscopicCrystalPanelHudOverlay(
+    roleLabel: String,
+    hudFrameState: State<ConoscopicHarmonicFrame?>,
+    isMelodyPanel: Boolean
+) {
+    val hudFrame = hudFrameState.value ?: return
+    val crystal = remember(hudFrame.opticalState) {
+        CrystalReverseEngineer.invert(hudFrame.opticalState)
+    }
+
+    // Top-left: MELODY / CHORDS + active symbol
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = CONOSCOPIC_CARD_BG.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(8.dp)
+            .testTag(if (isMelodyPanel) CONOSCOPIC_HUD_TEST_TAG else "ConoscopicChordHud")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = roleLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    letterSpacing = 0.8.sp
+                ),
+                fontWeight = FontWeight.Bold,
+                color = CONOSCOPIC_MUTED_TEXT
+            )
+            if (isMelodyPanel) {
+                Text(
+                    text = hudFrame.activeMelodyDegreeLabel ?: "—",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            } else {
+                val roman = hudFrame.activeRomanDisplay
+                if (roman != null) {
+                    RomanNumeralText(
+                        display = roman,
+                        fontSize = 15.sp,
+                        minFontSize = 10.sp,
+                        color = Color.White
+                    )
+                } else {
+                    Text(
+                        text = "—",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CONOSCOPIC_MUTED_TEXT
+                    )
+                }
+            }
+        }
+    }
+
+    // Top-right: Crystal System + Point Group + active note swatch dots
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = CONOSCOPIC_CARD_BG.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            hudFrame.hudLines.take(if (isMelodyPanel) 1 else 4).forEach { line ->
+                val swatch = remember(line.linearR, line.linearG, line.linearB) {
+                    linearRgbToSwatchColor(line.linearR, line.linearG, line.linearB)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(swatch)
+                )
+            }
+            Text(
+                text = "${crystal.system.label} · ${crystal.pointGroup}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                    fontSize = 10.sp
+                ),
+                color = Color.White.copy(alpha = 0.92f),
+                maxLines = 1
+            )
+        }
+    }
+
+    // Bottom-center: Real-world mineral match + formula + lattice angle/indices
+    val primaryLine = hudFrame.hudLines.firstOrNull()
+    val mineralText = buildString {
+        append(crystal.mineral.name)
+        append("  ·  ")
+        append(crystal.mineral.formula)
+        if (crystal.system == CrystalSystem.MONOCLINIC || crystal.system == CrystalSystem.TRICLINIC) {
+            append("  ·  β ")
+            append(crystal.lattice.betaDeg.roundToInt())
+            append("°")
+        } else if (primaryLine != null && isMelodyPanel) {
+            append("  ·  ")
+            append(primaryLine.pitchLabel)
+            primaryLine.consonanceLcm?.let { append(" ·$it") }
+        } else {
+            append("  ·  2V ")
+            append(crystal.opticAxialAngle2VDeg.roundToInt())
+            append("°")
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = CONOSCOPIC_CARD_BG.copy(alpha = 0.84f),
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(if (isMelodyPanel) "${CONOSCOPIC_MINERAL_BADGE_TEST_TAG}_Melody" else CONOSCOPIC_MINERAL_BADGE_TEST_TAG)
+    ) {
+        Text(
+            text = mineralText,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFeatureSettings = "tnum",
+                fontSize = 10.sp
+            ),
+            color = Color.White.copy(alpha = 0.90f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun ConoscopicCrystalOverlayBadgeHost(
+    hudFrameState: State<ConoscopicHarmonicFrame?>,
+    modifier: Modifier = Modifier
+) {
+    val hudFrame = hudFrameState.value ?: return
+    val crystal = remember(hudFrame.opticalState) {
+        CrystalReverseEngineer.invert(hudFrame.opticalState)
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = CONOSCOPIC_CARD_BG.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = modifier.testTag(CONOSCOPIC_MINERAL_BADGE_TEST_TAG)
+    ) {
+        Text(
+            text = "${crystal.mineral.name} (${crystal.mineral.formula})  ·  ${crystal.system.label} ${crystal.pointGroup}",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFeatureSettings = "tnum",
+                fontSize = 10.sp
+            ),
+            color = Color.White.copy(alpha = 0.92f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun ConoscopicCrystalTelemetryHost(
+    hudFrameState: State<ConoscopicHarmonicFrame?>,
+    modifier: Modifier = Modifier
+) {
+    val hudFrame = hudFrameState.value ?: return
+    val crystal = remember(hudFrame.opticalState) {
+        CrystalReverseEngineer.invert(hudFrame.opticalState)
+    }
+    val signSymbol = if (crystal.opticSign >= 0f) "+" else "−"
+    val summary = buildString {
+        append(crystal.system.label)
+        append(" ")
+        append(crystal.pointGroup)
+        append(" (")
+        append(crystal.bravaisLattice)
+        append(")  ·  n ")
+        append("%.2f".format(crystal.nAlpha))
+        append("–")
+        append("%.2f".format(crystal.nGamma))
+        append("  ·  2V ")
+        append(crystal.opticAxialAngle2VDeg.roundToInt())
+        append("° (")
+        append(signSymbol)
+        append(")")
+        if (crystal.system == CrystalSystem.MONOCLINIC || crystal.system == CrystalSystem.TRICLINIC) {
+            append("  ·  β ")
+            append(crystal.lattice.betaDeg.roundToInt())
+            append("°")
+        }
+        hudFrame.peakConsonanceLcm?.let { lcm ->
+            append("  ·  LCM ")
+            append(lcm)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = CONOSCOPIC_CARD_BG,
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = modifier
+    ) {
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFeatureSettings = "tnum",
+                fontSize = 11.sp
+            ),
+            color = CONOSCOPIC_MUTED_TEXT,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .fillMaxWidth()
+        )
     }
 }

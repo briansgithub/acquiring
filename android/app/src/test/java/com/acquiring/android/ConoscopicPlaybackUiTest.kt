@@ -231,6 +231,29 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).performClick()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
 
+        // Switch Stage: Optics -> Crystal -> Both -> Optics and cycle Look: 3D Gem -> Lattice -> Specimen
+        compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("Stage: Crystal").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MINERAL_BADGE_TEST_TAG).assertIsDisplayed()
+
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("Look: 3D Gem").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG).performClick()
+        compose.onNodeWithText("Look: Lattice").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG).performClick()
+        compose.onNodeWithText("Look: Specimen").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG).performClick()
+        compose.onNodeWithText("Look: 3D Gem").assertIsDisplayed()
+
+        compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("Stage: Both").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).assertIsDisplayed()
+
+        compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("Stage: Optics").assertIsDisplayed()
+
         // Return to Standard page
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
         assertEquals(PlaybackUiPage.STANDARD, page)

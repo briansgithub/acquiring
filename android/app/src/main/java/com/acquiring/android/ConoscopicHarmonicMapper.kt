@@ -236,6 +236,8 @@ internal data class ConoscopicVisualPreferences(
     val includeMelody: Boolean = true,
     val splitChordAndMelody: Boolean = true,
     val crispDiscreteBands: Boolean = true,
+    val stageMode: ConoscopicStageMode = ConoscopicStageMode.OPTICS,
+    val crystalStyle: CrystalVisualStyle = CrystalVisualStyle.GEM_3D,
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true
 )
