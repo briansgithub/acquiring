@@ -14,6 +14,12 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
+internal enum class ConoscopicLayerTarget {
+    COMBINED,
+    CHORD_ONLY,
+    MELODY_ONLY
+}
+
 internal data class ConoscopicChordSnapshot(
     val startBeat: Double,
     val endBeat: Double,
@@ -23,7 +29,17 @@ internal data class ConoscopicChordSnapshot(
     val relativeIonianRomanDisplay: RomanNumeralDisplay,
     val fullMidiNotes: IntArray,
     val chordPitchClasses: IntArray,
+    val triadPitchClasses: IntArray,
+    val toneSemitonesFromKey: IntArray,
+    val toneSemitonesFromMajor: IntArray,
+    val toneDegreesInKey: IntArray,
+    val toneDegreesInMajor: IntArray,
+    val toneChromaticInKey: BooleanArray,
+    val toneChromaticInMajor: BooleanArray,
     val rootMidiNote: Int?,
+    val rootSemitonesFromKey: Int,
+    val rootSemitonesFromMajor: Int,
+    val rootDegreeInMajor: Int,
     val bassMidiNote: Int?,
     val rootScaleDegree: Int,
     val signedFifthsFromKey: Int,
@@ -49,8 +65,21 @@ internal data class ConoscopicMelodySnapshot(
     val endBeat: Double,
     val midiNote: Int,
     val scaleDegreeNum: Int,
+    val scaleDegreeLabel: String,
+    val majorScaleDegreeNum: Int,
+    val majorScaleDegreeLabel: String,
     val isChromatic: Boolean,
-    val intervalFromPrevSemitones: Int
+    val isChromaticInMajor: Boolean,
+    val semitonesFromKey: Int,
+    val semitonesFromMajor: Int,
+    val intervalFromPrevSemitones: Int,
+    val prevMidiNote: Int?,
+    val prevSemitonesFromKey: Int?,
+    val prevSemitonesFromMajor: Int?,
+    val prevScaleDegreeNum: Int?,
+    val prevMajorScaleDegreeNum: Int?,
+    val prevIsChromatic: Boolean,
+    val prevEndBeat: Double?
 )
 
 internal class ConoscopicSectionData(
@@ -111,29 +140,45 @@ internal class ConoscopicSectionData(
 
 internal data class ConoscopicVisualPreferences(
     val frequencyMode: ConoscopicFrequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
+    val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.SPECTRUM,
     val compensator: ConoscopicCompensator = ConoscopicCompensator.OFF,
     val parallelPolars: Boolean = false,
     val includeMelody: Boolean = true,
+    val splitChordAndMelody: Boolean = false,
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true
 )
 
 internal data class ConoscopicHarmonicFrame(
     val opticalState: ConoscopicOpticalState,
+    /** Sounding musical pitch lines for HUD display (kept distinct from broadband Michel-Levy bands). */
+    val hudLines: List<ConoscopicSpectralLine>,
     val activeChord: ConoscopicChordSnapshot?,
     val activeMelody: ConoscopicMelodySnapshot?,
     val activeRomanDisplay: RomanNumeralDisplay?,
+    val activeMelodyDegreeLabel: String? = null,
     val stageAngleDeg: Float,
     val opticAxialAngle2VDeg: Float,
     val birefringence: Float,
     val opticSign: Float,
     val cutTiltDeg: Float,
-    val opticalActivityDeg: Float
+    val opticalActivityDeg: Float,
+    val peakConsonanceLcm: Int? = null
 )
 
 internal object ConoscopicHarmonicMapper {
     private const val DEG_TO_RAD = (PI / 180.0).toFloat()
     private const val RAD_TO_DEG = (180.0 / PI).toFloat()
+
+    // Nearest major-scale degree (1..7) and chromatic flag for semitones 0..11
+    private val MAJOR_DEGREE_BY_SEMITONE = intArrayOf(1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7, 7)
+    private val MAJOR_CHROMATIC_BY_SEMITONE = booleanArrayOf(
+        false, true, false, true, false, false, true, false, true, false, true, false
+    )
+    private val MAJOR_DEGREE_LABEL_BY_SEMITONE = arrayOf(
+        "1\u0302", "♭2\u0302", "2\u0302", "♭3\u0302", "3\u0302", "4\u0302",
+        "♯4\u0302", "5\u0302", "♭6\u0302", "6\u0302", "♭7\u0302", "7\u0302"
+    )
 
     /**
      * Signed distance along the circle of fifths in `[-6, +6]`:
@@ -147,10 +192,24 @@ internal object ConoscopicHarmonicMapper {
         return if (raw > 6) raw - 12 else raw
     }
 
+    private fun degreeInfoInScale(semitones: Int, scaleIntervals: List<Int>): Pair<Int, Boolean> {
+        val semi = Math.floorMod(semitones, 12)
+        val exactIdx = scaleIntervals.indexOf(semi)
+        if (exactIdx >= 0) return (exactIdx + 1) to false
+        return MAJOR_DEGREE_BY_SEMITONE[semi] to true
+    }
+
+    private fun formatScaleDegreeBadge(sd: String): String {
+        val trimmed = sd.trim()
+        if (trimmed.isEmpty()) return "1\u0302"
+        val normalized = trimmed.replace('b', '♭').replace('#', '♯')
+        return "$normalized\u0302"
+    }
+
     /**
-     * Precomputes all chord and melody harmonic descriptors — including the scale degrees active
-     * inside every chord (leading tone 7, subdominant 4, tritone 4-7, chromatic tones, tension) —
-     * once per section so the 60 Hz visualizer loop performs zero JSON parsing.
+     * Precomputes all chord and melody harmonic descriptors — including scale degrees, tonic-relative
+     * semitones (for Just Intonation LCM consonance and Sacred Ring colors), and melodic interval
+     * links — once per section so the 60 Hz visualizer loop performs zero JSON parsing.
      */
     fun buildSectionData(
         section: ExtractedSection,
@@ -160,6 +219,8 @@ internal object ConoscopicHarmonicMapper {
         val keys = section.getKeys()
         val openingKey = keys.keyAtBeat(1.0)
         val ionianContextKey = songIonianKey ?: relativeIonianKey(openingKey)
+        val ionianTonicPc = tonicPitchClass(ionianContextKey)
+        val majorIntervals = MusicTheory.SCALE_INTERVALS["major"]!!
 
         val chordSnapshots = buildList {
             section.chords.forEach { chord ->
@@ -192,17 +253,46 @@ internal object ConoscopicHarmonicMapper {
                 val keyTonicPc = tonicPitchClass(key)
                 val rootPc = rootMidi?.let { Math.floorMod(it, 12) } ?: keyTonicPc
                 val signedKeyFifths = signedFifthsDistance(keyTonicPc, rootPc)
-                val signedMajorFifths = signedFifthsDistance(tonicPitchClass(ionianContextKey), rootPc)
+                val signedMajorFifths = signedFifthsDistance(ionianTonicPc, rootPc)
 
                 val chordPcs = fullNotes.map { Math.floorMod(it, 12) }.distinct().toIntArray()
-                val scaleIntervals = MusicTheory.SCALE_INTERVALS[key.scale]
-                    ?: MusicTheory.SCALE_INTERVALS["major"]!!
+                val triadPcs = (voicing?.tones
+                    ?.filter { it.degree == 1 || it.degree == 3 || it.degree == 5 }
+                    ?.map { Math.floorMod(it.midi, 12) }
+                    ?.distinct()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: chordPcs.take(3))
+                    .toIntArray()
+
+                val scaleIntervals = MusicTheory.SCALE_INTERVALS[key.scale] ?: majorIntervals
                 val scalePcSet = scaleIntervals.map { Math.floorMod(keyTonicPc + it, 12) }.toSet()
 
+                val toneSemiKey = IntArray(fullNotes.size)
+                val toneSemiMajor = IntArray(fullNotes.size)
+                val toneDegKey = IntArray(fullNotes.size)
+                val toneDegMajor = IntArray(fullNotes.size)
+                val toneChromKey = BooleanArray(fullNotes.size)
+                val toneChromMajor = BooleanArray(fullNotes.size)
+                for (i in fullNotes.indices) {
+                    val pc = Math.floorMod(fullNotes[i], 12)
+                    val sKey = Math.floorMod(pc - keyTonicPc, 12)
+                    val sMaj = Math.floorMod(pc - ionianTonicPc, 12)
+                    toneSemiKey[i] = sKey
+                    toneSemiMajor[i] = sMaj
+                    val (dk, ck) = degreeInfoInScale(sKey, scaleIntervals)
+                    toneDegKey[i] = dk
+                    toneChromKey[i] = ck
+                    toneDegMajor[i] = MAJOR_DEGREE_BY_SEMITONE[sMaj]
+                    toneChromMajor[i] = MAJOR_CHROMATIC_BY_SEMITONE[sMaj]
+                }
+
+                val rootSemiKey = Math.floorMod(rootPc - keyTonicPc, 12)
+                val rootSemiMajor = Math.floorMod(rootPc - ionianTonicPc, 12)
+                val rootDegMajor = MAJOR_DEGREE_BY_SEMITONE[rootSemiMajor]
+
                 val rootDegree = ((chord["root"] as? JsonPrimitive)?.intOrNull ?: 1).coerceIn(1, 7)
-                // Scale-degree tendency flags in the active key:
-                val leadingTonePc = Math.floorMod(keyTonicPc + 11, 12) // major 7th / leading tone
-                val fourthPc = Math.floorMod(keyTonicPc + scaleIntervals[3], 12) // 4th scale degree
+                val leadingTonePc = Math.floorMod(keyTonicPc + 11, 12)
+                val fourthPc = Math.floorMod(keyTonicPc + scaleIntervals[3], 12)
                 val hasLeadingTone = chordPcs.any { it == leadingTonePc }
                 val hasSubdominantFour = chordPcs.any { it == fourthPc }
                 val hasTritone = containsTritone(chordPcs)
@@ -265,7 +355,17 @@ internal object ConoscopicHarmonicMapper {
                         ),
                         fullMidiNotes = fullNotes,
                         chordPitchClasses = chordPcs,
+                        triadPitchClasses = triadPcs,
+                        toneSemitonesFromKey = toneSemiKey,
+                        toneSemitonesFromMajor = toneSemiMajor,
+                        toneDegreesInKey = toneDegKey,
+                        toneDegreesInMajor = toneDegMajor,
+                        toneChromaticInKey = toneChromKey,
+                        toneChromaticInMajor = toneChromMajor,
                         rootMidiNote = rootMidi,
+                        rootSemitonesFromKey = rootSemiKey,
+                        rootSemitonesFromMajor = rootSemiMajor,
+                        rootDegreeInMajor = rootDegMajor,
                         bassMidiNote = bassMidi,
                         rootScaleDegree = rootDegree,
                         signedFifthsFromKey = signedKeyFifths,
@@ -293,7 +393,7 @@ internal object ConoscopicHarmonicMapper {
             .filter { !it.isRest && it.duration.isFinite() && it.duration > 0.0 }
             .sortedBy { normalizePlaybackBeat(it.beat) }
 
-        var previousMidi: Int? = null
+        var previousSnap: ConoscopicMelodySnapshot? = null
         val melodySnapshots = buildList {
             rawMelody.forEach { note ->
                 val startBeat = normalizePlaybackBeat(note.beat)
@@ -302,18 +402,35 @@ internal object ConoscopicHarmonicMapper {
                 if (midi > 0) {
                     val sdNum = MusicTheory.getRawDegree(note.sd).coerceIn(1, 7)
                     val isChrom = note.sd.any { it == 'b' || it == '#' || it == '♭' || it == '♯' }
-                    val interval = previousMidi?.let { midi - it } ?: 0
-                    previousMidi = midi
-                    add(
-                        ConoscopicMelodySnapshot(
-                            startBeat = startBeat,
-                            endBeat = startBeat + note.duration,
-                            midiNote = midi,
-                            scaleDegreeNum = sdNum,
-                            isChromatic = isChrom,
-                            intervalFromPrevSemitones = interval
-                        )
+                    val keyTonicPc = tonicPitchClass(key)
+                    val semiKey = Math.floorMod(midi - keyTonicPc, 12)
+                    val semiMaj = Math.floorMod(midi - ionianTonicPc, 12)
+                    val majDeg = MAJOR_DEGREE_BY_SEMITONE[semiMaj]
+                    val majChrom = MAJOR_CHROMATIC_BY_SEMITONE[semiMaj]
+                    val prev = previousSnap
+                    val snap = ConoscopicMelodySnapshot(
+                        startBeat = startBeat,
+                        endBeat = startBeat + note.duration,
+                        midiNote = midi,
+                        scaleDegreeNum = sdNum,
+                        scaleDegreeLabel = formatScaleDegreeBadge(note.sd),
+                        majorScaleDegreeNum = majDeg,
+                        majorScaleDegreeLabel = MAJOR_DEGREE_LABEL_BY_SEMITONE[semiMaj],
+                        isChromatic = isChrom,
+                        isChromaticInMajor = majChrom,
+                        semitonesFromKey = semiKey,
+                        semitonesFromMajor = semiMaj,
+                        intervalFromPrevSemitones = prev?.let { midi - it.midiNote } ?: 0,
+                        prevMidiNote = prev?.midiNote,
+                        prevSemitonesFromKey = prev?.semitonesFromKey,
+                        prevSemitonesFromMajor = prev?.semitonesFromMajor,
+                        prevScaleDegreeNum = prev?.scaleDegreeNum,
+                        prevMajorScaleDegreeNum = prev?.majorScaleDegreeNum,
+                        prevIsChromatic = prev?.isChromatic ?: false,
+                        prevEndBeat = prev?.endBeat
                     )
+                    previousSnap = snap
+                    add(snap)
                 }
             }
         }
@@ -326,9 +443,7 @@ internal object ConoscopicHarmonicMapper {
     }
 
     /**
-     * Evaluates the instantaneous target [ConoscopicHarmonicFrame] at [beat].
-     * When [isPlaying] is true, beat-synced optical precession and radial breathing animate
-     * continuously in tempo; when paused, parameters settle cleanly to static targets.
+     * Evaluates the instantaneous target [ConoscopicHarmonicFrame] at [beat] in Combined mode.
      */
     fun targetFrameAtBeat(
         sectionData: ConoscopicSectionData,
@@ -339,23 +454,294 @@ internal object ConoscopicHarmonicMapper {
         melodyChordBalance: Float,
         preferences: ConoscopicVisualPreferences,
         isPlaying: Boolean = false
+    ): ConoscopicHarmonicFrame = evaluateHarmonicFrame(
+        sectionData = sectionData,
+        beat = beat,
+        globalTranspose = globalTranspose,
+        isSimpleMode = isSimpleMode,
+        useRelativeIonianContext = useRelativeIonianContext,
+        melodyChordBalance = melodyChordBalance,
+        preferences = preferences,
+        includeMelodyOverlay = preferences.includeMelody,
+        isPlaying = isPlaying
+    )
+
+    /**
+     * Evaluates the dedicated pure-harmony [ConoscopicHarmonicFrame] for the Chord aperture in Split mode
+     * (strictly invariant to melody notes).
+     */
+    fun targetChordFrameAtBeat(
+        sectionData: ConoscopicSectionData,
+        beat: Double,
+        globalTranspose: Int,
+        isSimpleMode: Boolean,
+        useRelativeIonianContext: Boolean,
+        melodyChordBalance: Float,
+        preferences: ConoscopicVisualPreferences,
+        isPlaying: Boolean = false
+    ): ConoscopicHarmonicFrame = evaluateHarmonicFrame(
+        sectionData = sectionData,
+        beat = beat,
+        globalTranspose = globalTranspose,
+        isSimpleMode = isSimpleMode,
+        useRelativeIonianContext = useRelativeIonianContext,
+        melodyChordBalance = melodyChordBalance,
+        preferences = preferences,
+        includeMelodyOverlay = false,
+        isPlaying = isPlaying
+    )
+
+    /**
+     * Evaluates the dedicated pure-melody [ConoscopicHarmonicFrame] for the Melody aperture in Split mode:
+     * - Monochromatic optical frequency `nu_mel` plus a decaying previous-note trail across transitions
+     *   so melodic intervals physically beat against each other
+     * - Scale-degree azimuth `alpha_stage` (`1 = 0 deg`, `5 = +42 deg`, `4 = -34 deg`, `7 = +48 deg`)
+     * - Chord-tone vs non-chord-tone biaxial `2V` split (triad tones stay uniaxial; passing tones split)
+     * - Pitch-height & leap-driven birefringence/breathing and contour-chirality SU(2) Airy spirals
+     */
+    fun targetMelodyFrameAtBeat(
+        sectionData: ConoscopicSectionData,
+        beat: Double,
+        globalTranspose: Int,
+        useRelativeIonianContext: Boolean,
+        preferences: ConoscopicVisualPreferences,
+        isPlaying: Boolean = false
     ): ConoscopicHarmonicFrame {
+        val melody = sectionData.melodyAtBeat(beat)
         val chord = sectionData.chordAtBeat(beat)
-        val melody = if (preferences.includeMelody) sectionData.melodyAtBeat(beat) else null
         val analyzerAngle = if (preferences.parallelPolars) 0f else (PI / 2.0).toFloat()
 
-        val spectralLines = buildSpectralLines(
+        if (melody == null) {
+            val defaultSign = chord?.opticSign
+                ?: if (isMajorFamilyScale(sectionData.openingKey.scale)) 1f else -1f
+            val restingState = ConoscopicOpticalState(
+                stageAngleRad = 0f,
+                opticHalfAngleRad = 0f,
+                birefringence = 0.020f,
+                opticSign = defaultSign,
+                cutTiltRad = 0f,
+                cutAzimuthRad = 0f,
+                polarizerAngleRad = 0f,
+                analyzerAngleRad = analyzerAngle,
+                compensatorNm = preferences.compensator.retardationNm,
+                opticalActivityRad = 0f,
+                dispersion = 0.12f,
+                thicknessScale = 1f,
+                overallIntensity = 0.14f,
+                lines = emptyList()
+            )
+            return ConoscopicHarmonicFrame(
+                opticalState = restingState,
+                hudLines = emptyList(),
+                activeChord = chord,
+                activeMelody = null,
+                activeRomanDisplay = null,
+                activeMelodyDegreeLabel = null,
+                stageAngleDeg = 0f,
+                opticAxialAngle2VDeg = 0f,
+                birefringence = restingState.birefringence,
+                opticSign = defaultSign,
+                cutTiltDeg = 0f,
+                opticalActivityDeg = 0f,
+                peakConsonanceLcm = null
+            )
+        }
+
+        val melDuration = (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)
+        val melProgress = ((beat - melody.startBeat) / melDuration).toFloat().coerceIn(0f, 1f)
+        val melEnv = exp(-3.2f * melProgress)
+
+        val degNum = if (useRelativeIonianContext) melody.majorScaleDegreeNum else melody.scaleDegreeNum
+        val degLabel = if (useRelativeIonianContext) melody.majorScaleDegreeLabel else melody.scaleDegreeLabel
+        val isChrom = if (useRelativeIonianContext) melody.isChromaticInMajor else melody.isChromatic
+        val semitones = if (useRelativeIonianContext) melody.semitonesFromMajor else melody.semitonesFromKey
+
+        // Build primary melody spectral line + decaying previous-note trail across melodic leaps
+        val rawLines = mutableListOf<ConoscopicSpectralLine>()
+        val primaryWeight = 0.80f + 0.55f * melEnv
+        rawLines += ConoscopicOptics.makeSpectralLine(
+            midiNote = melody.midiNote + globalTranspose,
+            weight = primaryWeight,
+            mode = preferences.frequencyMode,
+            isMelody = true,
+            scheme = preferences.colorScheme,
+            semitonesFromTonic = semitones,
+            scaleDegreeNum = degNum,
+            isChromatic = isChrom
+        )
+
+        val prevMidi = melody.prevMidiNote
+        val prevEnd = melody.prevEndBeat
+        if (prevMidi != null && prevEnd != null && prevMidi != melody.midiNote) {
+            val beatsSincePrev = (beat - prevEnd).coerceAtLeast(0.0)
+            if (beatsSincePrev < 0.45) {
+                val trailWeight = (0.48f * exp(-6.5 * beatsSincePrev)).toFloat()
+                if (trailWeight > 0.04f) {
+                    val prevSemi = if (useRelativeIonianContext) {
+                        melody.prevSemitonesFromMajor ?: 0
+                    } else {
+                        melody.prevSemitonesFromKey ?: 0
+                    }
+                    val prevDeg = if (useRelativeIonianContext) {
+                        melody.prevMajorScaleDegreeNum ?: 1
+                    } else {
+                        melody.prevScaleDegreeNum ?: 1
+                    }
+                    rawLines += ConoscopicOptics.makeSpectralLine(
+                        midiNote = prevMidi + globalTranspose,
+                        weight = trailWeight,
+                        mode = preferences.frequencyMode,
+                        isMelody = false,
+                        scheme = preferences.colorScheme,
+                        semitonesFromTonic = prevSemi,
+                        scaleDegreeNum = prevDeg,
+                        isChromatic = melody.prevIsChromatic
+                    )
+                }
+            }
+        }
+
+        val normalizedHudLines = normalizeAndMergeLines(rawLines)
+        val shaderLines = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
+            ConoscopicOptics.buildMichelLevyContinuum(normalizedHudLines)
+        } else {
+            normalizedHudLines
+        }
+
+        // Chord-tone relationship -> biaxial split (triad tones fuse; non-chord tones split wide)
+        val melPc = Math.floorMod(melody.midiNote, 12)
+        val isTriadTone = chord?.triadPitchClasses?.any { it == melPc } ?: (degNum == 1 || degNum == 5)
+        val isChordTone = chord?.chordPitchClasses?.any { it == melPc } ?: isTriadTone
+
+        val halfAngleDeg = when {
+            isChrom -> 26f
+            !isChordTone -> 22f + (if (degNum == 7 || degNum == 4) 4f else 0f)
+            !isTriadTone -> 13f // chord 7th/9th extension
+            degNum == 1 -> 0f // tonic chord tone: serene uniaxial cross
+            else -> 5f
+        }
+
+        // Melody scale-degree stage azimuth + gentle beat precession while playing
+        val baseStageDeg = melodyStageRotationDeg(degNum, isChrom)
+        val precessionDeg = if (isPlaying) {
+            val amp = if (isTriadTone && !isChrom) 3f else 11f
+            (sin((beat - 1.0) * PI) * amp).toFloat()
+        } else {
+            0f
+        }
+
+        // Pitch height -> birefringence (low notes = calm 2.5 rings, high notes = 7+ crisp rings)
+        val heightT = ((melody.midiNote - 48f) / 36f).coerceIn(0f, 1f)
+        val birefringence = (0.020f + 0.036f * heightT + if (isChrom) 0.008f else 0f).coerceIn(0.018f, 0.072f)
+
+        // Ascending melodic leaps expand rings outward; descending steps contract inward
+        val leapFactor = (melody.intervalFromPrevSemitones.coerceIn(-12, 12) / 12f)
+        val beatPulse = if (isPlaying) cos((beat - 1.0) * 2.0 * PI).toFloat() * 0.045f else 0f
+        val thicknessScale = (1f + 0.14f * melEnv + 0.24f * leapFactor * melEnv + beatPulse)
+            .coerceIn(0.74f, 1.44f)
+
+        // Contour chirality -> SU(2) Airy spiral
+        val opticalActivityRad = computeMelodyOpticalActivityRad(melody, chord, beat) * 1.25f
+
+        // Melodic leap tilts crystal briefly in direction of interval
+        val cutTiltDeg = when {
+            degNum == 1 && !isChrom && abs(melody.intervalFromPrevSemitones) <= 2 -> 0f
+            else -> (abs(leapFactor) * 14f * (0.4f + 0.6f * melEnv) + if (!isChordTone) 6f else 0f)
+                .coerceIn(0f, 22f)
+        }
+        val cutAzimuthRad = if (melody.intervalFromPrevSemitones >= 0) {
+            (40f + degNum * 25f) * DEG_TO_RAD
+        } else {
+            (-140f + degNum * 25f) * DEG_TO_RAD
+        }
+
+        val opticSign = when {
+            isChrom -> -1f
+            chord != null -> chord.opticSign
+            melody.intervalFromPrevSemitones < 0 -> -1f
+            else -> 1f
+        }
+        val dispersion = (0.12f + if (!isChordTone) 0.08f else 0f + if (isChrom) 0.06f else 0f)
+            .coerceIn(0.10f, 0.28f)
+        val intensity = 0.90f + 0.22f * melEnv
+
+        val opticalState = ConoscopicOpticalState(
+            stageAngleRad = (baseStageDeg + precessionDeg) * DEG_TO_RAD,
+            opticHalfAngleRad = halfAngleDeg * DEG_TO_RAD,
+            birefringence = birefringence,
+            opticSign = opticSign,
+            cutTiltRad = cutTiltDeg * DEG_TO_RAD,
+            cutAzimuthRad = cutAzimuthRad,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = analyzerAngle,
+            compensatorNm = preferences.compensator.retardationNm,
+            opticalActivityRad = opticalActivityRad.coerceIn(-1.45f, 1.45f),
+            dispersion = dispersion,
+            thicknessScale = thicknessScale,
+            overallIntensity = intensity,
+            lines = shaderLines
+        )
+        val peakLcm = if (preferences.colorScheme == ConoscopicColorScheme.CONSONANCE) {
+            normalizedHudLines.mapNotNull { it.consonanceLcm }.maxOrNull()
+        } else {
+            null
+        }
+        return ConoscopicHarmonicFrame(
+            opticalState = opticalState,
+            hudLines = normalizedHudLines,
+            activeChord = chord,
+            activeMelody = melody,
+            activeRomanDisplay = null,
+            activeMelodyDegreeLabel = degLabel,
+            stageAngleDeg = baseStageDeg + precessionDeg,
+            opticAxialAngle2VDeg = halfAngleDeg * 2f,
+            birefringence = birefringence,
+            opticSign = opticSign,
+            cutTiltDeg = cutTiltDeg,
+            opticalActivityDeg = opticalState.opticalActivityRad * RAD_TO_DEG,
+            peakConsonanceLcm = peakLcm
+        )
+    }
+
+    private fun evaluateHarmonicFrame(
+        sectionData: ConoscopicSectionData,
+        beat: Double,
+        globalTranspose: Int,
+        isSimpleMode: Boolean,
+        useRelativeIonianContext: Boolean,
+        melodyChordBalance: Float,
+        preferences: ConoscopicVisualPreferences,
+        includeMelodyOverlay: Boolean,
+        isPlaying: Boolean
+    ): ConoscopicHarmonicFrame {
+        val chord = sectionData.chordAtBeat(beat)
+        val melody = if (includeMelodyOverlay) sectionData.melodyAtBeat(beat) else null
+        val analyzerAngle = if (preferences.parallelPolars) 0f else (PI / 2.0).toFloat()
+
+        val hudLines = buildSpectralLines(
             chord = chord,
             melody = melody,
             beat = beat,
             globalTranspose = globalTranspose,
             isSimpleMode = isSimpleMode,
+            useRelativeIonianContext = useRelativeIonianContext,
             melodyChordBalance = melodyChordBalance,
-            mode = preferences.frequencyMode
+            mode = preferences.frequencyMode,
+            scheme = preferences.colorScheme
         )
+        val shaderLines = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
+            ConoscopicOptics.buildMichelLevyContinuum(hudLines)
+        } else {
+            hudLines
+        }
+        val peakLcm = if (preferences.colorScheme == ConoscopicColorScheme.CONSONANCE) {
+            hudLines.mapNotNull { it.consonanceLcm }.maxOrNull()
+        } else {
+            null
+        }
 
         if (chord == null) {
-            val melodyOnlyIntensity = if (spectralLines.isNotEmpty()) 0.80f else 0.14f
+            val melodyOnlyIntensity = if (hudLines.isNotEmpty()) 0.80f else 0.14f
             val defaultSign = if (isMajorFamilyScale(sectionData.openingKey.scale)) 1f else -1f
             val melodyRho = melody?.let { computeMelodyOpticalActivityRad(it, chord = null, beat = beat) } ?: 0f
             val restingState = ConoscopicOpticalState(
@@ -372,19 +758,24 @@ internal object ConoscopicHarmonicMapper {
                 dispersion = 0.12f,
                 thicknessScale = 1f,
                 overallIntensity = melodyOnlyIntensity,
-                lines = spectralLines
+                lines = shaderLines
             )
             return ConoscopicHarmonicFrame(
                 opticalState = restingState,
+                hudLines = hudLines,
                 activeChord = null,
                 activeMelody = melody,
                 activeRomanDisplay = null,
+                activeMelodyDegreeLabel = melody?.let {
+                    if (useRelativeIonianContext) it.majorScaleDegreeLabel else it.scaleDegreeLabel
+                },
                 stageAngleDeg = 0f,
                 opticAxialAngle2VDeg = if (melody != null) 16f else 0f,
                 birefringence = restingState.birefringence,
                 opticSign = defaultSign,
                 cutTiltDeg = 0f,
-                opticalActivityDeg = melodyRho * RAD_TO_DEG
+                opticalActivityDeg = melodyRho * RAD_TO_DEG,
+                peakConsonanceLcm = peakLcm
             )
         }
 
@@ -395,11 +786,9 @@ internal object ConoscopicHarmonicMapper {
         }
         val baseStageDeg = stageRotationDegForFifths(signedFifths, chord.hasTritone, chord.hasLeadingTone)
 
-        // Dynamic live phrasing while playing: unstable chords precess organically in tempo while
-        // tonic remains poised and nearly still.
         val chordDuration = (chord.endBeat - chord.startBeat).coerceAtLeast(0.25)
         val chordProgress = ((beat - chord.startBeat) / chordDuration).toFloat().coerceIn(0f, 1f)
-        val livePhase = (beat - 1.0) * PI // 1/2 cycle per beat = graceful half-note optical wave
+        val livePhase = (beat - 1.0) * PI
         val precessionDeg = if (isPlaying) {
             val amp = 2.5f + 13.5f * chord.harmonicTension
             (sin(livePhase) * amp).toFloat()
@@ -407,7 +796,6 @@ internal object ConoscopicHarmonicMapper {
             0f
         }
 
-        // Melody scale-degree interaction with the active chord:
         var melodySplitBoostDeg = 0f
         var melodyThicknessOffset = 0f
         var melodyTiltBoostDeg = 0f
@@ -419,12 +807,10 @@ internal object ConoscopicHarmonicMapper {
                 (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)).toFloat().coerceIn(0f, 1f)
             val melEnvelope = exp(-2.8f * melProgress)
 
-            // Ascending melodic leaps expand interference rings outward; descending steps draw inward
             val leapFactor = (melody.intervalFromPrevSemitones.coerceIn(-12, 12) / 12f)
             val pitchHeightFactor = ((melody.midiNote - 64f) / 18f).coerceIn(-0.6f, 0.8f)
             melodyThicknessOffset = (leapFactor * 0.22f * melEnvelope) + (pitchHeightFactor * 0.12f)
 
-            // Non-chord / chromatic / tendency scale degrees (4, 7) widen melatopes and ignite Airy spirals
             val isTendencyDegree = melody.scaleDegreeNum == 7 || melody.scaleDegreeNum == 4
             if (!isChordTone || melody.isChromatic) {
                 melodySplitBoostDeg = (5.5f + if (melody.isChromatic) 4.5f else 0f) * (0.5f + 0.5f * melEnvelope)
@@ -435,7 +821,6 @@ internal object ConoscopicHarmonicMapper {
             melodyRhoRad = computeMelodyOpticalActivityRad(melody, chord, beat)
         }
 
-        // Radial thickness breathing: chord attack surge + beat-locked optical breath + melody wave
         val onsetSurge = 0.16f * exp(-4.0f * chordProgress)
         val beatPulse = if (isPlaying) {
             val beatWave = cos((beat - 1.0) * 2.0 * PI).toFloat()
@@ -449,8 +834,6 @@ internal object ConoscopicHarmonicMapper {
         val effectiveHalfAngleDeg = (chord.opticHalfAngleDeg + melodySplitBoostDeg).coerceIn(0f, 34f)
         val effectiveCutTiltDeg = (chord.cutTiltDeg + melodyTiltBoostDeg).coerceIn(0f, 28f)
         val effectiveOpticalActivityRad = (chord.baseOpticalActivityRad + melodyRhoRad).coerceIn(-1.45f, 1.45f)
-
-        // Subtle intensity lift on chord attack and high tension for dramatic dynamic range
         val attackBrightness = 0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * chord.harmonicTension
 
         val opticalState = ConoscopicOpticalState(
@@ -467,10 +850,11 @@ internal object ConoscopicHarmonicMapper {
             dispersion = chord.dispersion,
             thicknessScale = thicknessScale,
             overallIntensity = attackBrightness,
-            lines = spectralLines
+            lines = shaderLines
         )
         return ConoscopicHarmonicFrame(
             opticalState = opticalState,
+            hudLines = hudLines,
             activeChord = chord,
             activeMelody = melody,
             activeRomanDisplay = if (useRelativeIonianContext) {
@@ -478,24 +862,33 @@ internal object ConoscopicHarmonicMapper {
             } else {
                 chord.romanDisplay
             },
+            activeMelodyDegreeLabel = melody?.let {
+                if (useRelativeIonianContext) it.majorScaleDegreeLabel else it.scaleDegreeLabel
+            },
             stageAngleDeg = stageAngleDeg,
             opticAxialAngle2VDeg = effectiveHalfAngleDeg * 2f,
             birefringence = chord.birefringence,
             opticSign = chord.opticSign,
             cutTiltDeg = effectiveCutTiltDeg,
-            opticalActivityDeg = effectiveOpticalActivityRad * RAD_TO_DEG
+            opticalActivityDeg = effectiveOpticalActivityRad * RAD_TO_DEG,
+            peakConsonanceLcm = peakLcm
         )
     }
 
-    /**
-     * Maps signed circle-of-fifths distance (`Δ5 in [-6, +6]`) and dominant tendency tones to
-     * sweeping stage rotations `α_stage`:
-     * - `0` (Tonic `I`/`i`) -> `0°` (closed symmetrical Maltese cross)
-     * - `+1` (Dominant `V` / `V7`) -> `+44°` (peak hyperbolic isogyre opening)
-     * - `-1` (Subdominant `IV`) -> `-36°` (counter-clockwise opening)
-     * - Remote fifths sweep boldly around the dial (`±72°..±135°`), creating dramatic stage motion
-     *   across chord cycles before snapping closed on tonic resolution.
-     */
+    private fun melodyStageRotationDeg(scaleDegreeNum: Int, isChromatic: Boolean): Float {
+        val base = when (scaleDegreeNum.coerceIn(1, 7)) {
+            1 -> 0f
+            5 -> 42f
+            4 -> -34f
+            2 -> 68f
+            6 -> -56f
+            3 -> 104f
+            7 -> 48f
+            else -> 0f
+        }
+        return if (isChromatic) base + 22f else base
+    }
+
     internal fun stageRotationDegForFifths(
         signedFifths: Int,
         hasTritone: Boolean = false,
@@ -503,7 +896,7 @@ internal object ConoscopicHarmonicMapper {
     ): Float {
         if (signedFifths == 0 && !hasTritone) return 0f
         return when (signedFifths) {
-            0 -> 28f // altered tonic with tritone (e.g. V7/IV)
+            0 -> 28f
             1 -> if (hasTritone) 45f else 42f
             -1 -> -36f
             2 -> 74f
@@ -512,22 +905,12 @@ internal object ConoscopicHarmonicMapper {
             -3 -> -102f
             4 -> 132f
             -4 -> -128f
-            5 -> if (hasLeadingTone) 46f else 148f // vii° / leading-tone dominant peaks open at ~46°
+            5 -> if (hasLeadingTone) 46f else 148f
             -5 -> -144f
-            else -> 135f // tritone (+/-6): peak open hyperbolic diagonal
+            else -> 135f
         }
     }
 
-    /**
-     * Maps both structural chromaticism (borrowing, applied dominants, tritone subs) AND
-     * active scale degrees inside diatonic chords (`4̂`, `7̂`, `4̂–7̂` tritone, color degrees `3̂`/`6̂`)
-     * to optic half-angle `V` in degrees (`2V = 2 * V`):
-     * - Pure tonic (`I`/`i`, no tritone/leading tone/4th) -> `0°` (serene uniaxial cross)
-     * - Mediant/submediant (`iii`/`vi`) -> `9°..11°` (`2V = 18°..22°`)
-     * - Predominant with `4̂` (`IV`/`ii`) -> `15°..18°` (`2V = 30°..36°`)
-     * - Dominant with `7̂` / `4̂–7̂` tritone (`V`/`V7`/`vii°`) -> `22°..26°` (`2V = 44°..52°`)
-     * - Borrowed / applied / chromatic -> up to `33°` (`2V = 66°`).
-     */
     internal fun computeOpticHalfAngleDeg(
         chord: JsonObject,
         keyScale: String,
@@ -542,8 +925,6 @@ internal object ConoscopicHarmonicMapper {
         val substitutions = chord["substitutions"] as? JsonArray
         val hasTriSub = substitutions?.any { (it as? JsonPrimitive)?.contentOrNull == "tri" } == true
 
-        // 1. Scale-degree diatonic biaxiality: tonic triad stays pure uniaxial (0 deg);
-        // active tendency degrees (4, 7, tritone) progressively split the optic axes.
         var halfAngle = when {
             rootDegree == 1 && !hasTritone && !hasSubdominantFour && chromaticToneCount == 0 &&
                 applied == 0 && borrowedHalfAngleDeg(borrowedEl, keyScale) == 0f -> 0f
@@ -556,7 +937,6 @@ internal object ConoscopicHarmonicMapper {
             else -> 6f
         }
 
-        // 2. Structural secondary/borrowed/chromatic boost
         if (applied != 0) {
             val appliedBoost = when (applied) {
                 5 -> 16f
@@ -641,8 +1021,6 @@ internal object ConoscopicHarmonicMapper {
         val altersCount = (chord["alterations"] as? JsonArray)?.size ?: 0
         val susCount = (chord["suspensions"] as? JsonArray)?.size ?: 0
 
-        // Diatonic stable chords keep a pure dark cross; tritone/altered/applied/chromatic harmony
-        // opens a luminous Airy spiral whose chirality follows dominant (+) vs subdominant (-) side.
         var magnitude = 0f
         if (hasTritone) magnitude += 0.34f
         if (hasLeadingTone && !hasTritone) magnitude += 0.16f
@@ -704,13 +1082,6 @@ internal object ConoscopicHarmonicMapper {
         else -> false
     }
 
-    /**
-     * Maps chord extension (`type`: 5/7/9/11/13), modifiers, and tritone/chromatic density to
-     * effective birefringence `Δn` for our 0.24 mm crystal slab:
-     * - Plain triad (`type = 5`) -> `Δn = 0.022` (~3.5 vivid rings)
-     * - 7th chord (`type = 7`) -> `Δn = 0.036` (~5.5 rings)
-     * - 9th / 11th / 13th + alterations -> up to `Δn = 0.084` (~10-12 prismatic rings).
-     */
     internal fun computeBirefringence(
         chord: JsonObject,
         hasTritone: Boolean = false,
@@ -787,50 +1158,109 @@ internal object ConoscopicHarmonicMapper {
         beat: Double,
         globalTranspose: Int,
         isSimpleMode: Boolean,
+        useRelativeIonianContext: Boolean,
         melodyChordBalance: Float,
-        mode: ConoscopicFrequencyMode
+        mode: ConoscopicFrequencyMode,
+        scheme: ConoscopicColorScheme
     ): List<ConoscopicSpectralLine> {
-        val rawNotes = mutableListOf<Triple<Int, Float, Boolean>>()
+        val rawLines = mutableListOf<ConoscopicSpectralLine>()
         val chordGain = (1f - melodyChordBalance).coerceIn(0.18f, 1f)
         val melodyGain = melodyChordBalance.coerceIn(0.18f, 1f)
 
         if (chord != null) {
             val chordProgress = ((beat - chord.startBeat) /
                 (chord.endBeat - chord.startBeat).coerceAtLeast(0.25)).toFloat().coerceIn(0f, 1f)
-            val chordMidiList = if (isSimpleMode) {
-                listOfNotNull(chord.rootMidiNote ?: chord.fullMidiNotes.firstOrNull())
+            if (isSimpleMode) {
+                val rootMidi = chord.rootMidiNote ?: chord.fullMidiNotes.firstOrNull()
+                if (rootMidi != null) {
+                    val semi = if (useRelativeIonianContext) chord.rootSemitonesFromMajor else chord.rootSemitonesFromKey
+                    val deg = if (useRelativeIonianContext) chord.rootDegreeInMajor else chord.rootScaleDegree
+                    val isChrom = if (useRelativeIonianContext) {
+                        MAJOR_CHROMATIC_BY_SEMITONE[Math.floorMod(semi, 12)]
+                    } else {
+                        false
+                    }
+                    rawLines += ConoscopicOptics.makeSpectralLine(
+                        midiNote = rootMidi + globalTranspose,
+                        weight = chordGain * (0.85f + 0.30f * exp(-5.0f * chordProgress)),
+                        mode = mode,
+                        isMelody = false,
+                        scheme = scheme,
+                        semitonesFromTonic = semi,
+                        scaleDegreeNum = deg,
+                        isChromatic = isChrom
+                    )
+                }
             } else {
-                chord.fullMidiNotes.toList()
-            }
-            val chordCount = chordMidiList.size.coerceAtLeast(1)
-            val perToneBase = chordGain / chordCount.toFloat().coerceAtMost(4f)
-            chordMidiList.take(CONOSCOPIC_MAX_SPECTRAL_LINES - 1).forEachIndexed { idx, midi ->
-                // Subtle staggered bloom from bass to upper extensions on chord attack
-                val staggerDelay = idx * 0.06f
-                val toneBloom = 0.80f + 0.35f * exp(-5.0f * (chordProgress - staggerDelay).coerceAtLeast(0f))
-                val rootBoost = if (idx == 0) 1.25f else 1.0f
-                rawNotes += Triple(midi + globalTranspose, perToneBase * rootBoost * toneBloom, false)
+                val count = chord.fullMidiNotes.size.coerceAtLeast(1)
+                val perToneBase = chordGain / count.toFloat().coerceAtMost(4f)
+                val limit = minOf(chord.fullMidiNotes.size, CONOSCOPIC_MAX_SPECTRAL_LINES - 1)
+                for (idx in 0 until limit) {
+                    val midi = chord.fullMidiNotes[idx]
+                    val semi = if (useRelativeIonianContext) {
+                        chord.toneSemitonesFromMajor[idx]
+                    } else {
+                        chord.toneSemitonesFromKey[idx]
+                    }
+                    val deg = if (useRelativeIonianContext) {
+                        chord.toneDegreesInMajor[idx]
+                    } else {
+                        chord.toneDegreesInKey[idx]
+                    }
+                    val isChrom = if (useRelativeIonianContext) {
+                        chord.toneChromaticInMajor[idx]
+                    } else {
+                        chord.toneChromaticInKey[idx]
+                    }
+                    val staggerDelay = idx * 0.06f
+                    val toneBloom = 0.80f + 0.35f * exp(-5.0f * (chordProgress - staggerDelay).coerceAtLeast(0f))
+                    val rootBoost = if (idx == 0) 1.25f else 1.0f
+                    // In Consonance mode, give high-LCM dissonant tones subtle brilliance salience
+                    val consonanceAccent = if (scheme == ConoscopicColorScheme.CONSONANCE) {
+                        1f + 0.18f * ConoscopicOptics.consonanceNormalized(ConoscopicOptics.justIntonationLcm(semi))
+                    } else {
+                        1f
+                    }
+                    rawLines += ConoscopicOptics.makeSpectralLine(
+                        midiNote = midi + globalTranspose,
+                        weight = perToneBase * rootBoost * toneBloom * consonanceAccent,
+                        mode = mode,
+                        isMelody = false,
+                        scheme = scheme,
+                        semitonesFromTonic = semi,
+                        scaleDegreeNum = deg,
+                        isChromatic = isChrom
+                    )
+                }
             }
         }
 
         if (melody != null) {
             val progress = ((beat - melody.startBeat) /
                 (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)).toFloat().coerceIn(0f, 1f)
-            // Crisp laser-like melodic attack transient so each sung/played note sparks across the rings
             val melodyEnv = 0.65f + 0.70f * exp(-4.0f * progress)
-            rawNotes += Triple(melody.midiNote + globalTranspose, melodyGain * 1.15f * melodyEnv, true)
+            val semi = if (useRelativeIonianContext) melody.semitonesFromMajor else melody.semitonesFromKey
+            val deg = if (useRelativeIonianContext) melody.majorScaleDegreeNum else melody.scaleDegreeNum
+            val isChrom = if (useRelativeIonianContext) melody.isChromaticInMajor else melody.isChromatic
+            rawLines += ConoscopicOptics.makeSpectralLine(
+                midiNote = melody.midiNote + globalTranspose,
+                weight = melodyGain * 1.15f * melodyEnv,
+                mode = mode,
+                isMelody = true,
+                scheme = scheme,
+                semitonesFromTonic = semi,
+                scaleDegreeNum = deg,
+                isChromatic = isChrom
+            )
         }
 
-        if (rawNotes.isEmpty()) return emptyList()
+        return normalizeAndMergeLines(rawLines)
+    }
 
+    private fun normalizeAndMergeLines(rawLines: List<ConoscopicSpectralLine>): List<ConoscopicSpectralLine> {
+        if (rawLines.isEmpty()) return emptyList()
         val merged = mutableListOf<ConoscopicSpectralLine>()
-        for ((midi, weight, isMel) in rawNotes) {
-            val candidate = ConoscopicOptics.makeSpectralLine(
-                midiNote = midi,
-                weight = weight,
-                mode = mode,
-                isMelody = isMel
-            )
+        for (candidate in rawLines) {
             val existingIdx = merged.indexOfFirst {
                 abs(it.opticalFrequencyTHz - candidate.opticalFrequencyTHz) < 1.5f
             }
@@ -838,22 +1268,22 @@ internal object ConoscopicHarmonicMapper {
                 val prev = merged[existingIdx]
                 merged[existingIdx] = prev.copy(
                     weight = prev.weight + candidate.weight,
-                    isMelody = prev.isMelody || candidate.isMelody
+                    isMelody = prev.isMelody || candidate.isMelody,
+                    consonanceLcm = prev.consonanceLcm ?: candidate.consonanceLcm
                 )
             } else if (merged.size < CONOSCOPIC_MAX_SPECTRAL_LINES) {
                 merged += candidate
             }
         }
-
         val totalWeight = merged.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1e-4f)
         return merged.map { line -> line.copy(weight = line.weight / totalWeight) }
     }
 }
 
 /**
- * Lightly underdamped BPM-coupled spring smoother (`zeta ~= 0.76`) so chord transitions sweep the
- * stage rotation, split/fuse melatopes, breathe rings, and swirl Airy spirals with fluid optical
- * inertia — while still settling cleanly within ~0.6 s when paused.
+ * Lightly underdamped BPM-coupled spring smoother (`zeta ~= 0.76`) so chord and melody transitions
+ * sweep stage rotation, split/fuse melatopes, breathe rings, and swirl Airy spirals with fluid
+ * optical inertia — while settling cleanly within ~0.6 s when paused.
  */
 internal class ConoscopicStateSmoother {
     private var initialized = false
@@ -887,7 +1317,6 @@ internal class ConoscopicStateSmoother {
 
     private var overallIntensity = 1f
 
-    /** Returns true when smoothed optical parameters or spring velocities have not yet converged. */
     fun isSettling(target: ConoscopicOpticalState): Boolean {
         if (!initialized) return true
         return abs(shortestAngleDelta(stageAngleRad, target.stageAngleRad)) > 0.003f ||
@@ -953,28 +1382,23 @@ internal class ConoscopicStateSmoother {
             return currentCopy(target)
         }
 
-        // Natural angular frequency scales with song BPM so fast tracks feel snappy and ballads glide.
         val clampedBpm = bpm.coerceIn(55.0, 210.0).toFloat()
         val omega = (clampedBpm * 0.135f).coerceIn(10.5f, 24f)
-        val zeta = 0.76f // lightly underdamped for silky optical overshoot on dramatic changes
+        val zeta = 0.76f
         val fastAlpha = 1f - exp(-dt * omega * 0.85f)
 
-        // Stage angle (angular spring over shortest path)
         val stageErr = shortestAngleDelta(stageAngleRad, target.stageAngleRad)
         stageVel += (omega * omega * stageErr - 2f * zeta * omega * stageVel) * dt
         stageAngleRad += stageVel * dt
 
-        // Optic half-angle V (spring for fluid melatope splitting and cadential fusion)
         val vErr = target.opticHalfAngleRad - opticHalfAngleRad
         opticHalfVel += (omega * omega * vErr - 2f * zeta * omega * opticHalfVel) * dt
         opticHalfAngleRad = (opticHalfAngleRad + opticHalfVel * dt).coerceIn(0f, 0.62f)
 
-        // Birefringence (critically damped spring)
         val dnErr = target.birefringence - birefringence
         birefringenceVel += (omega * omega * dnErr - 2f * 0.92f * omega * birefringenceVel) * dt
         birefringence = (birefringence + birefringenceVel * dt).coerceIn(0.012f, 0.105f)
 
-        // Crystal cut tilt + azimuth
         if (cutTiltRad < 0.005f && target.cutTiltRad >= 0.005f) {
             cutAzimuthRad = target.cutAzimuthRad
         } else {
@@ -984,13 +1408,11 @@ internal class ConoscopicStateSmoother {
         cutTiltVel += (omega * omega * tiltErr - 2f * 0.82f * omega * cutTiltVel) * dt
         cutTiltRad = (cutTiltRad + cutTiltVel * dt).coerceIn(0f, 0.52f)
 
-        // Optical activity / Airy spiral spring (snappier response to melody notes)
         val rhoOmega = omega * 1.25f
         val rhoErr = target.opticalActivityRad - opticalActivityRad
         opticalActivityVel += (rhoOmega * rhoOmega * rhoErr - 2f * 0.78f * rhoOmega * opticalActivityVel) * dt
         opticalActivityRad = (opticalActivityRad + opticalActivityVel * dt).coerceIn(-1.6f, 1.6f)
 
-        // Thickness breathing spring (tracks melody leaps & beat waves fluidly)
         val thOmega = omega * 1.3f
         val thErr = target.thicknessScale - thicknessScale
         thicknessVel += (thOmega * thOmega * thErr - 2f * 0.74f * thOmega * thicknessVel) * dt
@@ -1033,7 +1455,9 @@ internal class ConoscopicStateSmoother {
  * and visual settings have not changed, while still evaluating lightweight continuous beat/melody
  * breathing and precession every frame without reallocating spectral line lists (SR-11).
  */
-internal class ConoscopicTargetCache {
+internal class ConoscopicTargetCache(
+    private val layerTarget: ConoscopicLayerTarget = ConoscopicLayerTarget.COMBINED
+) {
     private var lastSection: ConoscopicSectionData? = null
     private var lastChord: ConoscopicChordSnapshot? = null
     private var lastMelody: ConoscopicMelodySnapshot? = null
@@ -1057,9 +1481,21 @@ internal class ConoscopicTargetCache {
         isPlaying: Boolean
     ): ConoscopicOpticalState {
         val chord = sectionData.chordAtBeat(beat)
-        val melody = if (preferences.includeMelody) sectionData.melodyAtBeat(beat) else null
+        val melody = when (layerTarget) {
+            ConoscopicLayerTarget.CHORD_ONLY -> null
+            ConoscopicLayerTarget.MELODY_ONLY -> sectionData.melodyAtBeat(beat)
+            ConoscopicLayerTarget.COMBINED -> if (preferences.includeMelody) sectionData.melodyAtBeat(beat) else null
+        }
 
-        val hit = cachedBaseState != null &&
+        // For MELODY_ONLY with an active previous-note interval trail (<0.45 beats), let the decaying
+        // trail weight update smoothly rather than freezing on cache hit.
+        val hasActiveMelodyTrail = layerTarget == ConoscopicLayerTarget.MELODY_ONLY &&
+            melody?.prevEndBeat != null &&
+            melody.prevMidiNote != melody.midiNote &&
+            (beat - melody.prevEndBeat) < 0.46
+
+        val hit = !hasActiveMelodyTrail &&
+            cachedBaseState != null &&
             sectionData === lastSection &&
             chord === lastChord &&
             melody === lastMelody &&
@@ -1071,16 +1507,38 @@ internal class ConoscopicTargetCache {
             isPlaying == lastPlaying
 
         if (!hit) {
-            val frame = ConoscopicHarmonicMapper.targetFrameAtBeat(
-                sectionData = sectionData,
-                beat = beat,
-                globalTranspose = globalTranspose,
-                isSimpleMode = isSimpleMode,
-                useRelativeIonianContext = useRelativeIonianContext,
-                melodyChordBalance = melodyChordBalance,
-                preferences = preferences,
-                isPlaying = isPlaying
-            )
+            val frame = when (layerTarget) {
+                ConoscopicLayerTarget.COMBINED -> ConoscopicHarmonicMapper.targetFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = beat,
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = preferences,
+                    isPlaying = isPlaying
+                )
+
+                ConoscopicLayerTarget.CHORD_ONLY -> ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = beat,
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = preferences,
+                    isPlaying = isPlaying
+                )
+
+                ConoscopicLayerTarget.MELODY_ONLY -> ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = beat,
+                    globalTranspose = globalTranspose,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    preferences = preferences,
+                    isPlaying = isPlaying
+                )
+            }
             lastSection = sectionData
             lastChord = chord
             lastMelody = melody
@@ -1095,11 +1553,28 @@ internal class ConoscopicTargetCache {
             return frame.opticalState
         }
 
-        // Reuse cached spectral line list while updating continuous beat-synced optical motion
         val base = cachedBaseState!!
-        if (!isPlaying || chord == null) return base
+        if (!isPlaying) return base
 
         val degToRad = (PI / 180.0).toFloat()
+        if (layerTarget == ConoscopicLayerTarget.MELODY_ONLY) {
+            if (melody == null) return base
+            val melDuration = (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)
+            val melProgress = ((beat - melody.startBeat) / melDuration).toFloat().coerceIn(0f, 1f)
+            val melEnv = exp(-3.2f * melProgress)
+            val leapFactor = (melody.intervalFromPrevSemitones.coerceIn(-12, 12) / 12f)
+            val beatPulse = cos((beat - 1.0) * 2.0 * PI).toFloat() * 0.045f
+            val thicknessScale = (1f + 0.14f * melEnv + 0.24f * leapFactor * melEnv + beatPulse)
+                .coerceIn(0.74f, 1.44f)
+            val intensity = 0.90f + 0.22f * melEnv
+            return base.copy(
+                thicknessScale = thicknessScale,
+                overallIntensity = intensity,
+                lines = cachedLines
+            )
+        }
+
+        if (chord == null) return base
         val signedFifths = if (useRelativeIonianContext) {
             chord.signedFifthsFromMajor
         } else {

@@ -313,4 +313,89 @@ class ConoscopicOpticsTest {
         )
         assertEquals(tPos, tNegMirror, 1e-4f)
     }
+
+    @Test
+    fun justIntonationLcmTableAndConsonanceColorRampMatchSpecification() {
+        val expected = mapOf(
+            0 to 1,     // Unison 1/1
+            7 to 6,     // Perfect 5th 3/2
+            5 to 12,    // Perfect 4th 4/3
+            9 to 15,    // Major 6th 5/3
+            4 to 20,    // Major 3rd 5/4
+            3 to 30,    // minor 3rd 6/5
+            8 to 40,    // minor 6th 8/5
+            10 to 45,   // minor 7th 9/5
+            2 to 72,    // Major 2nd 9/8
+            11 to 120,  // Major 7th 15/8
+            1 to 240,   // minor 2nd 16/15
+            6 to 1440   // tritone 45/32
+        )
+        expected.forEach { (semi, lcm) ->
+            assertEquals("LCM mismatch at $semi semitones", lcm, ConoscopicOptics.justIntonationLcm(semi))
+        }
+        assertEquals(0f, ConoscopicOptics.consonanceNormalized(1), 1e-5f)
+        assertEquals(1f, ConoscopicOptics.consonanceNormalized(1440), 1e-5f)
+        assertTrue(ConoscopicOptics.consonanceNormalized(6) < ConoscopicOptics.consonanceNormalized(20))
+        assertTrue(ConoscopicOptics.consonanceNormalized(20) < ConoscopicOptics.consonanceNormalized(120))
+        assertTrue(ConoscopicOptics.consonanceNormalized(120) < ConoscopicOptics.consonanceNormalized(1440))
+
+        // Cool consonant -> emerald -> hot dissonant progression
+        val unison = ConoscopicOptics.consonanceColorForSemitones(0)
+        val fifth = ConoscopicOptics.consonanceColorForSemitones(7)
+        val majThird = ConoscopicOptics.consonanceColorForSemitones(4)
+        val majSeventh = ConoscopicOptics.consonanceColorForSemitones(11)
+        val tritone = ConoscopicOptics.consonanceColorForSemitones(6)
+
+        assertTrue("Unison should be bright cool white/cyan", unison.b > 0.6f && unison.r > 0.5f)
+        assertTrue("Perfect 5th should be cool sapphire blue", fifth.b > fifth.r)
+        assertTrue("Major 3rd should be emerald green", majThird.g > majThird.r && majThird.g > majThird.b)
+        assertTrue("Major 7th should be hot fiery orange", majSeventh.r > majSeventh.g && majSeventh.r > majSeventh.b)
+        assertTrue("Tritone should be electric crimson-magenta", tritone.r > tritone.g && tritone.b > tritone.g)
+    }
+
+    @Test
+    fun allSixColorSchemesProduceValidLuminousColorsAndMichelLevyShiftsWithPitch() {
+        for (scheme in ConoscopicColorScheme.entries) {
+            for (semi in 0..11) {
+                val line = ConoscopicOptics.makeSpectralLine(
+                    midiNote = 60 + semi,
+                    weight = 1f,
+                    mode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
+                    scheme = scheme,
+                    semitonesFromTonic = semi,
+                    scaleDegreeNum = (semi % 7) + 1
+                )
+                assertTrue(line.linearR.isFinite() && line.linearG.isFinite() && line.linearB.isFinite())
+                assertTrue(
+                    "Scheme $scheme at semi=$semi must be visibly luminous",
+                    maxOf(line.linearR, line.linearG, line.linearB) > 0.35f
+                )
+            }
+        }
+
+        // Sacred Degree palette preserves Acquiring 1=red, 4=green, 5=blue/indigo
+        val deg1 = ConoscopicOptics.colorForSpectralLine(550f, 545f, 0, 1, false, ConoscopicColorScheme.SACRED_DEGREE)
+        val deg4 = ConoscopicOptics.colorForSpectralLine(550f, 545f, 5, 4, false, ConoscopicColorScheme.SACRED_DEGREE)
+        val deg5 = ConoscopicOptics.colorForSpectralLine(550f, 545f, 7, 5, false, ConoscopicColorScheme.SACRED_DEGREE)
+        assertTrue(deg1.r > deg1.g && deg1.r > deg1.b)
+        assertTrue(deg4.g > deg4.r && deg4.g > deg4.b)
+        assertTrue(deg5.b > deg5.r && deg5.b > deg5.g)
+
+        // Sodium stays warm amber-gold while keeping distinct optical frequencies
+        val naLow = ConoscopicOptics.makeSpectralLine(66, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED, scheme = ConoscopicColorScheme.SODIUM)
+        val naHigh = ConoscopicOptics.makeSpectralLine(64, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED, scheme = ConoscopicColorScheme.SODIUM)
+        assertTrue(naLow.opticalFrequencyTHz != naHigh.opticalFrequencyTHz)
+        assertTrue(naLow.linearR > naLow.linearG && naLow.linearG > naLow.linearB)
+
+        // Michel-Levy builds an 8-band broadband continuum sculpted by anchor pitch frequency
+        val redAnchor = listOf(ConoscopicOptics.makeSpectralLine(66, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED)) // ~407 THz (red)
+        val violetAnchor = listOf(ConoscopicOptics.makeSpectralLine(64, 1f, ConoscopicFrequencyMode.OCTAVE_FOLDED)) // ~725 THz (violet)
+        val mlRed = ConoscopicOptics.buildMichelLevyContinuum(redAnchor)
+        val mlViolet = ConoscopicOptics.buildMichelLevyContinuum(violetAnchor)
+        assertEquals(8, mlRed.size)
+        assertEquals(8, mlViolet.size)
+        assertEquals(1f, mlRed.sumOf { it.weight.toDouble() }.toFloat(), 1e-3f)
+        assertTrue("Red pitch should boost long-wavelength band over short band", mlRed.last().weight > mlViolet.last().weight)
+        assertTrue("Violet pitch should boost short-wavelength band over red pitch", mlViolet.first().weight > mlRed.first().weight)
+    }
 }

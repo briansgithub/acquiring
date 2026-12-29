@@ -318,6 +318,108 @@ class ConoscopicHarmonicMapperTest {
     }
 
     @Test
+    fun splitChordAndMelodyEvaluatorsSeparateLayersAndProduceMelodicIntervalTrail() {
+        val chords = listOf(
+            chordJson(root = 1, beat = 1.0, duration = 8.0, type = 5) // Held C major I
+        )
+        val melody = listOf(
+            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false),
+            MelodyNote(sd = "#4", beat = 3.0, duration = 2.0, octave = 0, isRest = false)
+            // Beat 5..9: melody rests while chord continues holding
+        )
+        val section = sectionInKey("C", "major", chords)
+        val dataWithMelody = ConoscopicHarmonicMapper.buildSectionData(section, melody)
+        val dataNoMelody = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val prefs = ConoscopicVisualPreferences(splitChordAndMelody = true, includeMelody = true)
+
+        // Chord-only evaluator must be strictly invariant to melody notes
+        val chordWith = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            dataWithMelody, beat = 3.1, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val chordWithout = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            dataNoMelody, beat = 3.1, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        assertEquals(chordWithout.opticAxialAngle2VDeg, chordWith.opticAxialAngle2VDeg, 1e-4f)
+        assertEquals(chordWithout.opticalActivityDeg, chordWith.opticalActivityDeg, 1e-4f)
+        assertEquals(chordWithout.hudLines.size, chordWith.hudLines.size)
+
+        // Melody-only evaluator: tonic chord tone is uniaxial; chromatic #4 splits wide + leaves decaying trail
+        val melTonic = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+            dataWithMelody, beat = 1.5, globalTranspose = 0, useRelativeIonianContext = false, preferences = prefs
+        )
+        val melLeapStart = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+            dataWithMelody, beat = 3.05, globalTranspose = 0, useRelativeIonianContext = false, preferences = prefs
+        )
+        val melLeapSustained = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+            dataWithMelody, beat = 3.65, globalTranspose = 0, useRelativeIonianContext = false, preferences = prefs
+        )
+        val melRest = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+            dataWithMelody, beat = 6.0, globalTranspose = 0, useRelativeIonianContext = false, preferences = prefs
+        )
+
+        assertEquals(0f, melTonic.opticAxialAngle2VDeg, 0.01f)
+        assertTrue("Chromatic #4 melody should split melatopes wide", melLeapStart.opticAxialAngle2VDeg >= 44f)
+        assertTrue("Ascending chromatic leap should ignite Airy spiral", melLeapStart.opticalActivityDeg > 15f)
+        assertEquals("Immediately after leap, trail should produce 2 interfering lines", 2, melLeapStart.hudLines.size)
+        assertEquals("After trail decays, melody settles to 1 pure optical line", 1, melLeapSustained.hudLines.size)
+        assertNull("Melody rest should have no active melody while chord still holds", melRest.activeMelody)
+        assertTrue("Melody rest should dim intensity cleanly", melRest.opticalState.overallIntensity < 0.25f)
+    }
+
+    @Test
+    fun consonanceSchemeIsTransposeInvariantRespectsLockInMajorAndMichelLevySeparatesHudLines() {
+        val section = sectionInKey(
+            "A", "minor",
+            listOf(
+                chordJson(root = 3, beat = 1.0, type = 5), // C major (III in A minor; I in C major)
+                chordJson(root = 5, beat = 5.0, type = 7, borrowed = "harmonicMinor") // E7 (contains G# = M7 above A)
+            )
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val consPrefs = ConoscopicVisualPreferences(
+            colorScheme = ConoscopicColorScheme.CONSONANCE,
+            includeMelody = false
+        )
+
+        val base = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = consPrefs
+        )
+        val transposed = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 5, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = consPrefs
+        )
+        val majorLocked = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = true, melodyChordBalance = 0.5f, preferences = consPrefs
+        )
+
+        // Transposition shifts optical frequencies but preserves exact JI LCM consonance values
+        assertEquals(base.peakConsonanceLcm, transposed.peakConsonanceLcm)
+        assertEquals(
+            base.hudLines.mapNotNull { it.consonanceLcm }.sorted(),
+            transposed.hudLines.mapNotNull { it.consonanceLcm }.sorted()
+        )
+        // Lock in Major turns C-E-G into I (LCMs 1, 6, 20 -> peak 20) vs III in A minor (C=30, E=6, G=45 -> peak 45)
+        assertEquals(45, base.peakConsonanceLcm)
+        assertEquals(20, majorLocked.peakConsonanceLcm)
+
+        // Michel-Levy feeds 8 broadband continuum lines to the shader while keeping actual musical pitches on hudLines
+        val mlPrefs = ConoscopicVisualPreferences(
+            colorScheme = ConoscopicColorScheme.MICHEL_LEVY,
+            includeMelody = false
+        )
+        val mlFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = mlPrefs
+        )
+        assertEquals(8, mlFrame.opticalState.lines.size)
+        assertEquals(3, mlFrame.hudLines.size)
+    }
+
+    @Test
     fun sampledDatabaseSongsProduceFiniteConoscopicStatesWithoutErrors() {
         val candidates = listOf(
             File("../acquiring_data/catalog/harvested_songs.db"),

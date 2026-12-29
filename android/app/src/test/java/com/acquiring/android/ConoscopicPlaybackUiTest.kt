@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -110,6 +111,26 @@ class ConoscopicPlaybackUiTest {
                         }
                     )
                     if (page == PlaybackUiPage.CONOSCOPIC) {
+                        val chordHud = remember(prefs) {
+                            ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                                sectionData = sectionData,
+                                beat = 5.5,
+                                globalTranspose = 0,
+                                isSimpleMode = false,
+                                useRelativeIonianContext = false,
+                                melodyChordBalance = 0.5f,
+                                preferences = prefs
+                            )
+                        }
+                        val melodyHud = remember(prefs) {
+                            ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                                sectionData = sectionData,
+                                beat = 5.5,
+                                globalTranspose = 0,
+                                useRelativeIonianContext = false,
+                                preferences = prefs
+                            )
+                        }
                         ConoscopicPlaybackPage(
                             frameClock = frameClock,
                             trackedBeat = trackedBeat,
@@ -118,6 +139,10 @@ class ConoscopicPlaybackUiTest {
                             endBeat = facts.endBeat,
                             evaluateOpticalState = { hudFrame.opticalState },
                             hudFrame = hudFrame,
+                            evaluateMelodyState = { melodyHud.opticalState },
+                            evaluateChordState = { chordHud.opticalState },
+                            melodyHudFrame = melodyHud,
+                            chordHudFrame = chordHud,
                             preferences = prefs,
                             onPreferencesChange = { prefs = it },
                             onScrub = { scrubbedBeat = it },
@@ -148,19 +173,39 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(PLAYBACK_LOCK_IN_MAJOR_TEST_TAG).assertIsDisplayed()
 
         // Cycle optical controls
-        compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performClick()
+        compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("ν: Register").assertIsDisplayed()
 
-        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Plate: λ").assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Plate: λ/4").assertIsDisplayed()
 
-        compose.onNodeWithTag(CONOSCOPIC_POLARS_TEST_TAG).performClick()
+        compose.onNodeWithTag(CONOSCOPIC_POLARS_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Polars: 0°").assertIsDisplayed()
 
-        compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performClick()
+        // Switch color schemes via dropdown menu (including Consonance & Michel-Levy)
+        compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithTag("ConoscopicColorScheme-CONSONANCE").performClick()
+        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
+
+        compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithTag("ConoscopicColorScheme-MICHEL_LEVY").performClick()
+        compose.onNodeWithText("Color: Michel-Lévy").assertIsDisplayed()
+
+        // Toggle Split mode -> shows independent Melody and Chord apertures
+        compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("View: Split").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertDoesNotExist()
+
+        // Turning Melody off while in Split cleanly returns to Single Chords-only aperture
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Melody: Off").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("View: Single").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
 
         // Tap aperture to hide and restore HUD
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).performClick()

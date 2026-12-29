@@ -10,30 +10,42 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -43,8 +55,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -56,7 +70,11 @@ internal enum class PlaybackUiPage {
 internal const val PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG = "playback.conoscopicToggle"
 internal const val CONOSCOPIC_PAGE_TEST_TAG = "ConoscopicPlaybackPage"
 internal const val CONOSCOPIC_APERTURE_TEST_TAG = "ConoscopicAperture"
+internal const val CONOSCOPIC_MELODY_APERTURE_TEST_TAG = "ConoscopicMelodyAperture"
+internal const val CONOSCOPIC_CHORD_APERTURE_TEST_TAG = "ConoscopicChordAperture"
 internal const val CONOSCOPIC_HUD_TEST_TAG = "ConoscopicHud"
+internal const val CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG = "ConoscopicSplitToggle"
+internal const val CONOSCOPIC_COLOR_SCHEME_TEST_TAG = "ConoscopicColorScheme"
 internal const val CONOSCOPIC_FREQ_MODE_TEST_TAG = "ConoscopicFrequencyMode"
 internal const val CONOSCOPIC_COMPENSATOR_TEST_TAG = "ConoscopicCompensator"
 internal const val CONOSCOPIC_POLARS_TEST_TAG = "ConoscopicPolars"
@@ -90,10 +108,18 @@ internal fun ConoscopicPlaybackPage(
     onPreferencesChange: (ConoscopicVisualPreferences) -> Unit,
     onScrub: (Double) -> Unit,
     onScrubFinished: () -> Unit,
+    evaluateMelodyState: ((Long) -> ConoscopicOpticalState)? = null,
+    evaluateChordState: ((Long) -> ConoscopicOpticalState)? = null,
+    melodyHudFrame: ConoscopicHarmonicFrame? = null,
+    chordHudFrame: ConoscopicHarmonicFrame? = null,
     errorMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
+    var colorMenuExpanded by rememberSaveable { mutableStateOf(false) }
+
     val nextCompensator = when (preferences.compensator) {
         ConoscopicCompensator.OFF -> ConoscopicCompensator.FULL_WAVE_GYPSUM
         ConoscopicCompensator.FULL_WAVE_GYPSUM -> ConoscopicCompensator.QUARTER_WAVE_MICA
@@ -103,97 +129,130 @@ internal fun ConoscopicPlaybackPage(
         ConoscopicFrequencyMode.OCTAVE_FOLDED -> ConoscopicFrequencyMode.REGISTER_MAPPED
         ConoscopicFrequencyMode.REGISTER_MAPPED -> ConoscopicFrequencyMode.OCTAVE_FOLDED
     }
+    val toggleHud = {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onPreferencesChange(preferences.copy(showHud = !preferences.showHud))
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(CONOSCOPIC_STAGE_BG)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag(CONOSCOPIC_PAGE_TEST_TAG),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (preferences.showHud) {
+        if (preferences.showHud && !preferences.splitChordAndMelody) {
             ConoscopicHarmonyHeaderStrip(
                 hudFrame = hudFrame,
+                colorScheme = preferences.colorScheme,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(CONOSCOPIC_HUD_TEST_TAG)
             )
         }
 
-        // Hero circular conoscopic interference aperture
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(vertical = 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        // Main optical stage: either Single combined aperture or Split binocular (Melody + Chord)
+        if (preferences.splitChordAndMelody && evaluateMelodyState != null && evaluateChordState != null) {
+            val activeMelodyHud = melodyHudFrame ?: hudFrame
+            val activeChordHud = chordHudFrame ?: hudFrame
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ConoscopicSplitPanel(
+                        roleLabel = "MELODY",
+                        frameClock = frameClock,
+                        evaluateState = evaluateMelodyState,
+                        hudFrame = activeMelodyHud,
+                        preferences = preferences,
+                        isMelodyPanel = true,
+                        maxApertureSize = 320.dp,
+                        apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
+                        onTapAperture = toggleHud,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    ConoscopicSplitPanel(
+                        roleLabel = "CHORDS",
+                        frameClock = frameClock,
+                        evaluateState = evaluateChordState,
+                        hudFrame = activeChordHud,
+                        preferences = preferences,
+                        isMelodyPanel = false,
+                        maxApertureSize = 320.dp,
+                        apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
+                        onTapAperture = toggleHud,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ConoscopicSplitPanel(
+                        roleLabel = "MELODY",
+                        frameClock = frameClock,
+                        evaluateState = evaluateMelodyState,
+                        hudFrame = activeMelodyHud,
+                        preferences = preferences,
+                        isMelodyPanel = true,
+                        maxApertureSize = 240.dp,
+                        apertureTestTag = CONOSCOPIC_MELODY_APERTURE_TEST_TAG,
+                        onTapAperture = toggleHud,
+                        modifier = Modifier
+                            .weight(0.44f)
+                            .fillMaxWidth()
+                    )
+                    ConoscopicSplitPanel(
+                        roleLabel = "CHORDS",
+                        frameClock = frameClock,
+                        evaluateState = evaluateChordState,
+                        hudFrame = activeChordHud,
+                        preferences = preferences,
+                        isMelodyPanel = false,
+                        maxApertureSize = 285.dp,
+                        apertureTestTag = CONOSCOPIC_CHORD_APERTURE_TEST_TAG,
+                        onTapAperture = toggleHud,
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .fillMaxWidth()
+                    )
+                }
+            }
+        } else {
             Box(
                 modifier = Modifier
-                    .sizeIn(maxWidth = 400.dp, maxHeight = 400.dp)
-                    .fillMaxSize()
-                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                    .clip(CircleShape)
-                    .background(CONOSCOPIC_APERTURE_BG)
-                    .border(
-                        width = 1.5.dp,
-                        color = Color.White.copy(alpha = 0.24f),
-                        shape = CircleShape
-                    )
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPreferencesChange(preferences.copy(showHud = !preferences.showHud))
-                    }
-                    .testTag(CONOSCOPIC_APERTURE_TEST_TAG)
-                    .semantics {
-                        contentDescription = "Conoscopic interference pattern. Tap to toggle optical readout."
-                        stateDescription = if (preferences.showHud) "Readout visible" else "Readout hidden"
-                        role = Role.Button
-                    }
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
             ) {
-                ConoscopicApertureCanvas(
+                ConoscopicApertureDisc(
                     frameClock = frameClock,
                     evaluateOpticalState = evaluateOpticalState,
-                    showCrosshairs = preferences.showCrosshairs,
-                    modifier = Modifier.fillMaxSize()
+                    preferences = preferences,
+                    maxSize = 400.dp,
+                    description = "Conoscopic interference pattern. Tap to toggle optical readout.",
+                    testTag = CONOSCOPIC_APERTURE_TEST_TAG,
+                    onClick = toggleHud
                 )
-                // Subtle cardinal polarizer tick marks on the microscope bezel rim
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val r = size.minDimension * 0.5f
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.5f
-                    val tickLen = 7.dp.toPx()
-                    val stroke = 1.2.dp.toPx()
-                    val tickColor = Color.White.copy(alpha = 0.42f)
-                    drawLine(tickColor, Offset(cx, 0f), Offset(cx, tickLen), stroke)
-                    drawLine(tickColor, Offset(cx, size.height - tickLen), Offset(cx, size.height), stroke)
-                    drawLine(tickColor, Offset(0f, cy), Offset(tickLen, cy), stroke)
-                    drawLine(tickColor, Offset(size.width - tickLen, cy), Offset(size.width, cy), stroke)
-                    // Subtle 45-deg compensator indicator ticks when compensator plate is active
-                    if (preferences.compensator != ConoscopicCompensator.OFF) {
-                        val diag = r * 0.70710677f
-                        val inner = (r - tickLen) * 0.70710677f
-                        val compColor = Color(0xFFFF80AB).copy(alpha = 0.75f)
-                        drawLine(
-                            compColor,
-                            Offset(cx + inner, cy - inner),
-                            Offset(cx + diag, cy - diag),
-                            stroke * 1.4f
-                        )
-                        drawLine(
-                            compColor,
-                            Offset(cx - inner, cy + inner),
-                            Offset(cx - diag, cy + diag),
-                            stroke * 1.4f
-                        )
-                    }
-                }
             }
         }
 
-        if (preferences.showHud) {
+        if (preferences.showHud && !preferences.splitChordAndMelody) {
             ConoscopicOpticalTelemetryPill(
                 hudFrame = hudFrame,
                 compensator = preferences.compensator,
@@ -209,6 +268,97 @@ internal fun ConoscopicPlaybackPage(
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            ConoscopicControlChip(
+                label = if (preferences.splitChordAndMelody) "View: Split" else "View: Single",
+                active = preferences.splitChordAndMelody,
+                contentDesc = "Separate chord and melody visuals",
+                stateDesc = if (preferences.splitChordAndMelody) "Split" else "Single",
+                testTag = CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val nextSplit = !preferences.splitChordAndMelody
+                    onPreferencesChange(
+                        preferences.copy(
+                            splitChordAndMelody = nextSplit,
+                            includeMelody = if (nextSplit) true else preferences.includeMelody
+                        )
+                    )
+                }
+            )
+            Box {
+                ConoscopicControlChip(
+                    label = "Color: ${preferences.colorScheme.label}",
+                    active = preferences.colorScheme != ConoscopicColorScheme.SPECTRUM,
+                    contentDesc = "Conoscopic color scheme",
+                    stateDesc = preferences.colorScheme.label,
+                    testTag = CONOSCOPIC_COLOR_SCHEME_TEST_TAG,
+                    swatchColors = preferences.colorScheme.previewSwatches,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        colorMenuExpanded = true
+                    }
+                )
+                DropdownMenu(
+                    expanded = colorMenuExpanded,
+                    onDismissRequest = { colorMenuExpanded = false },
+                    modifier = Modifier
+                        .width(248.dp)
+                        .background(CONOSCOPIC_CARD_BG)
+                ) {
+                    ConoscopicColorScheme.entries.forEach { scheme ->
+                        val selected = scheme == preferences.colorScheme
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ConoscopicSwatchStrip(
+                                            swatchColors = scheme.previewSwatches,
+                                            modifier = Modifier
+                                                .width(40.dp)
+                                                .height(10.dp)
+                                        )
+                                        Text(
+                                            text = scheme.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Text(
+                                        text = scheme.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CONOSCOPIC_MUTED_TEXT,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            trailingIcon = if (selected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPreferencesChange(preferences.copy(colorScheme = scheme))
+                                colorMenuExpanded = false
+                            },
+                            modifier = Modifier.testTag("ConoscopicColorScheme-${scheme.name}")
+                        )
+                    }
+                }
+            }
             ConoscopicControlChip(
                 label = "ν: ${preferences.frequencyMode.label}",
                 active = preferences.frequencyMode == ConoscopicFrequencyMode.REGISTER_MAPPED,
@@ -250,7 +400,13 @@ internal fun ConoscopicPlaybackPage(
                 testTag = CONOSCOPIC_MELODY_TOGGLE_TEST_TAG,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onPreferencesChange(preferences.copy(includeMelody = !preferences.includeMelody))
+                    val nextMelody = !preferences.includeMelody
+                    onPreferencesChange(
+                        preferences.copy(
+                            includeMelody = nextMelody,
+                            splitChordAndMelody = if (!nextMelody) false else preferences.splitChordAndMelody
+                        )
+                    )
                 }
             )
         }
@@ -282,8 +438,230 @@ internal fun ConoscopicPlaybackPage(
 }
 
 @Composable
+private fun ConoscopicSplitPanel(
+    roleLabel: String,
+    frameClock: State<Long>,
+    evaluateState: (Long) -> ConoscopicOpticalState,
+    hudFrame: ConoscopicHarmonicFrame,
+    preferences: ConoscopicVisualPreferences,
+    isMelodyPanel: Boolean,
+    maxApertureSize: Dp,
+    apertureTestTag: String,
+    onTapAperture: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF10131C),
+        border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                ConoscopicApertureDisc(
+                    frameClock = frameClock,
+                    evaluateOpticalState = evaluateState,
+                    preferences = preferences,
+                    maxSize = maxApertureSize,
+                    description = "$roleLabel conoscopic interference pattern. Tap to toggle optical readout.",
+                    testTag = apertureTestTag,
+                    onClick = onTapAperture
+                )
+            }
+            if (preferences.showHud) {
+                // Top-left compact badge: MELODY / CHORDS + active symbol
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = CONOSCOPIC_CARD_BG.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .testTag(if (isMelodyPanel) CONOSCOPIC_HUD_TEST_TAG else "ConoscopicChordHud")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = roleLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                letterSpacing = 0.8.sp
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = CONOSCOPIC_MUTED_TEXT
+                        )
+                        if (isMelodyPanel) {
+                            val degText = hudFrame.activeMelodyDegreeLabel ?: "—"
+                            Text(
+                                text = degText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            val roman = hudFrame.activeRomanDisplay
+                            if (roman != null) {
+                                RomanNumeralText(
+                                    display = roman,
+                                    fontSize = 15.sp,
+                                    minFontSize = 10.sp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Text(
+                                    text = "—",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CONOSCOPIC_MUTED_TEXT
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Top-right compact spectral / optics telemetry badge
+                val primaryLine = hudFrame.hudLines.firstOrNull()
+                val telemetryText = buildString {
+                    if (isMelodyPanel) {
+                        if (primaryLine != null) {
+                            append(primaryLine.pitchLabel)
+                            append(" ")
+                            append(primaryLine.opticalFrequencyTHz.roundToInt())
+                            append("T")
+                            primaryLine.consonanceLcm?.let { append(" ·$it") }
+                        } else {
+                            append("Rest")
+                        }
+                    } else {
+                        append("2V ")
+                        append(hudFrame.opticAxialAngle2VDeg.roundToInt())
+                        append("° ")
+                        append(if (hudFrame.opticSign >= 0f) "(+)" else "(−)")
+                        hudFrame.peakConsonanceLcm?.let { append(" · LCM $it") }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = CONOSCOPIC_CARD_BG.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+                    modifier = Modifier.align(Alignment.TopEnd)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (primaryLine != null) {
+                            val swatch = remember(primaryLine.linearR, primaryLine.linearG, primaryLine.linearB) {
+                                linearRgbToSwatchColor(
+                                    primaryLine.linearR,
+                                    primaryLine.linearG,
+                                    primaryLine.linearB
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                            )
+                        }
+                        Text(
+                            text = telemetryText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                                fontSize = 10.sp
+                            ),
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConoscopicApertureDisc(
+    frameClock: State<Long>,
+    evaluateOpticalState: (Long) -> ConoscopicOpticalState,
+    preferences: ConoscopicVisualPreferences,
+    maxSize: Dp,
+    description: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .sizeIn(maxWidth = maxSize, maxHeight = maxSize)
+            .fillMaxSize()
+            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+            .clip(CircleShape)
+            .background(CONOSCOPIC_APERTURE_BG)
+            .border(
+                width = 1.5.dp,
+                color = Color.White.copy(alpha = 0.24f),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+            .semantics {
+                contentDescription = description
+                stateDescription = if (preferences.showHud) "Readout visible" else "Readout hidden"
+                role = Role.Button
+            }
+    ) {
+        ConoscopicApertureCanvas(
+            frameClock = frameClock,
+            evaluateOpticalState = evaluateOpticalState,
+            showCrosshairs = preferences.showCrosshairs,
+            modifier = Modifier.fillMaxSize()
+        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = size.minDimension * 0.5f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val tickLen = 6.dp.toPx()
+            val stroke = 1.2.dp.toPx()
+            val tickColor = Color.White.copy(alpha = 0.42f)
+            drawLine(tickColor, Offset(cx, 0f), Offset(cx, tickLen), stroke)
+            drawLine(tickColor, Offset(cx, size.height - tickLen), Offset(cx, size.height), stroke)
+            drawLine(tickColor, Offset(0f, cy), Offset(tickLen, cy), stroke)
+            drawLine(tickColor, Offset(size.width - tickLen, cy), Offset(size.width, cy), stroke)
+            if (preferences.compensator != ConoscopicCompensator.OFF) {
+                val diag = r * 0.70710677f
+                val inner = (r - tickLen) * 0.70710677f
+                val compColor = Color(0xFFFF80AB).copy(alpha = 0.75f)
+                drawLine(
+                    compColor,
+                    Offset(cx + inner, cy - inner),
+                    Offset(cx + diag, cy - diag),
+                    stroke * 1.4f
+                )
+                drawLine(
+                    compColor,
+                    Offset(cx - inner, cy + inner),
+                    Offset(cx - diag, cy + diag),
+                    stroke * 1.4f
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConoscopicHarmonyHeaderStrip(
     hudFrame: ConoscopicHarmonicFrame,
+    colorScheme: ConoscopicColorScheme,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -292,7 +670,6 @@ private fun ConoscopicHarmonyHeaderStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Active Roman numeral badge
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = CONOSCOPIC_CARD_BG,
@@ -323,7 +700,6 @@ private fun ConoscopicHarmonyHeaderStrip(
             }
         }
 
-        // Active pitch -> optical frequency spectral line chips
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -331,7 +707,7 @@ private fun ConoscopicHarmonyHeaderStrip(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val lines = hudFrame.opticalState.lines
+            val lines = hudFrame.hudLines
             if (lines.isEmpty()) {
                 Text(
                     text = "Rest · dark extinction",
@@ -344,6 +720,16 @@ private fun ConoscopicHarmonyHeaderStrip(
                 lines.forEach { line ->
                     val swatch = remember(line.linearR, line.linearG, line.linearB) {
                         linearRgbToSwatchColor(line.linearR, line.linearG, line.linearB)
+                    }
+                    val chipText = buildString {
+                        append(line.pitchLabel)
+                        append(" ")
+                        append(line.opticalFrequencyTHz.roundToInt())
+                        append("T")
+                        if (colorScheme == ConoscopicColorScheme.CONSONANCE && line.consonanceLcm != null) {
+                            append(" ·")
+                            append(line.consonanceLcm)
+                        }
                     }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -365,7 +751,7 @@ private fun ConoscopicHarmonyHeaderStrip(
                                     .background(swatch)
                             )
                             Text(
-                                text = "${line.pitchLabel} ${line.opticalFrequencyTHz.roundToInt()}T",
+                                text = chipText,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = if (line.isMelody) FontWeight.Bold else FontWeight.Medium,
                                 color = Color.White,
@@ -404,11 +790,15 @@ private fun ConoscopicOpticalTelemetryPill(
         append("  ·  θ ")
         append(tiltDeg)
         append("°")
-        if (kotlin.math.abs(rhoDeg) >= 5) {
+        if (abs(rhoDeg) >= 5) {
             append("  ·  ρ ")
             if (rhoDeg > 0) append("+")
             append(rhoDeg)
             append("°")
+        }
+        hudFrame.peakConsonanceLcm?.let { lcm ->
+            append("  ·  LCM ")
+            append(lcm)
         }
         if (compensator != ConoscopicCompensator.OFF) {
             append("  ·  ")
@@ -438,12 +828,27 @@ private fun ConoscopicOpticalTelemetryPill(
 }
 
 @Composable
+private fun ConoscopicSwatchStrip(
+    swatchColors: List<Long>,
+    modifier: Modifier = Modifier
+) {
+    val colors = remember(swatchColors) { swatchColors.map { Color(it) } }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Brush.horizontalGradient(colors))
+            .border(0.5.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(4.dp))
+    )
+}
+
+@Composable
 private fun ConoscopicControlChip(
     label: String,
     active: Boolean,
     contentDesc: String,
     stateDesc: String,
     testTag: String,
+    swatchColors: List<Long>? = null,
     onClick: () -> Unit
 ) {
     val bg = if (active) MaterialTheme.colorScheme.primaryContainer else CONOSCOPIC_CARD_BG
@@ -468,10 +873,19 @@ private fun ConoscopicControlChip(
                 role = Role.Button
             }
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(horizontal = 10.dp)
         ) {
+            if (swatchColors != null && swatchColors.size >= 2) {
+                ConoscopicSwatchStrip(
+                    swatchColors = swatchColors,
+                    modifier = Modifier
+                        .width(18.dp)
+                        .height(8.dp)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
