@@ -564,6 +564,14 @@ private fun ConoscopicSplitPanel(
                             append("Rest")
                         }
                     } else {
+                        if (hudFrame.hudLines.size == 1 && primaryLine != null) {
+                            if (primaryLine.scaleDegreeLabel.isNotEmpty()) {
+                                append(primaryLine.scaleDegreeLabel)
+                                append(" ")
+                            }
+                            append(primaryLine.pitchLabel)
+                            append(" · ")
+                        }
                         append("2V ")
                         append(hudFrame.opticAxialAngle2VDeg.roundToInt())
                         append("° ")

@@ -507,6 +507,95 @@ class ConoscopicHarmonicMapperTest {
     }
 
     @Test
+    fun arpeggiateShowsOnlyCurrentlyPlayingChordNoteInExactAudioOrderAndUpdatesCache() {
+        val section = sectionInKey(
+            "C", "major",
+            listOf(chordJson(root = 5, beat = 1.0, duration = 4.0, type = 7)) // V7: 4 notes (G, B, D, F)
+        )
+        val melody = listOf(
+            MelodyNote(sd = "1", beat = 1.0, duration = 4.0, octave = 1, isRest = false) // C5
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, melody)
+        val chord = data.chords.single()
+        assertEquals(4, chord.fullMidiNotes.size)
+
+        val prefs = ConoscopicVisualPreferences(
+            colorScheme = ConoscopicColorScheme.CONSONANCE,
+            includeMelody = true
+        )
+
+        // arpeggiateCycles = 1.0 on a 4-note chord -> 1 note per 0.25 beats (slots at +0.05, +0.30, +0.55, +0.80)
+        val chordCache = ConoscopicTargetCache(ConoscopicLayerTarget.CHORD_ONLY)
+        val slotOffsets = listOf(0.05, 0.30, 0.55, 0.80)
+        val seenChordMidis = mutableListOf<Int>()
+        for ((expectedIdx, offset) in slotOffsets.withIndex()) {
+            val beat = 1.0 + offset
+            val expectedMidi = chord.fullMidiNotes[expectedIdx]
+            val chordFrame = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                sectionData = data,
+                beat = beat,
+                globalTranspose = 0,
+                isSimpleMode = false,
+                useRelativeIonianContext = false,
+                melodyChordBalance = 0.5f,
+                preferences = prefs,
+                isPlaying = true,
+                arpeggiateCycles = 1.0
+            )
+            assertEquals("Arpeggiated chord frame must emit only 1 chord tone", 1, chordFrame.hudLines.size)
+            assertEquals(1, chordFrame.opticalState.lines.size)
+            assertEquals(expectedMidi, chordFrame.hudLines.single().midiNote)
+            seenChordMidis += chordFrame.hudLines.single().midiNote
+
+            // TargetCache must switch to the exact active arpeggio note on each slot
+            val cachedState = chordCache.targetStateAtBeat(
+                sectionData = data,
+                beat = beat,
+                globalTranspose = 0,
+                isSimpleMode = false,
+                useRelativeIonianContext = false,
+                melodyChordBalance = 0.5f,
+                preferences = prefs,
+                isPlaying = true,
+                arpeggiateCycles = 1.0
+            )
+            assertEquals(1, cachedState.lines.size)
+            assertEquals(expectedMidi, cachedState.lines.single().midiNote)
+
+            // Combined mode emits ONLY the 1 active arpeggio chord note + the 1 active melody note
+            val combinedFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+                sectionData = data,
+                beat = beat,
+                globalTranspose = 0,
+                isSimpleMode = false,
+                useRelativeIonianContext = false,
+                melodyChordBalance = 0.5f,
+                preferences = prefs,
+                isPlaying = true,
+                arpeggiateCycles = 1.0
+            )
+            assertEquals(2, combinedFrame.hudLines.size)
+            assertTrue(combinedFrame.hudLines.any { !it.isMelody && it.midiNote == expectedMidi })
+            assertTrue(combinedFrame.hudLines.any { it.isMelody })
+        }
+        assertEquals(chord.fullMidiNotes.toList(), seenChordMidis)
+
+        // When arpeggiate is OFF (0.0), all 4 chord tones emit simultaneously
+        val fullChordFrame = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            sectionData = data,
+            beat = 1.05,
+            globalTranspose = 0,
+            isSimpleMode = false,
+            useRelativeIonianContext = false,
+            melodyChordBalance = 0.5f,
+            preferences = prefs,
+            isPlaying = true,
+            arpeggiateCycles = 0.0
+        )
+        assertEquals(4, fullChordFrame.hudLines.size)
+    }
+
+    @Test
     fun sampledDatabaseSongsProduceFiniteConoscopicStatesWithoutErrors() {
         val candidates = listOf(
             File("../acquiring_data/catalog/harvested_songs.db"),

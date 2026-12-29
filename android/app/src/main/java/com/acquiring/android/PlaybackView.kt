@@ -414,6 +414,7 @@ internal fun PlaybackTab(
         globalTranspose,
         useRelativeIonianContext,
         melodyChordBalance,
+        arpeggiateCycles,
         conoscopicPreferences,
         sessionKey
     ) {
@@ -436,7 +437,8 @@ internal fun PlaybackTab(
                         useRelativeIonianContext = useRelativeIonianContext,
                         melodyChordBalance = melodyChordBalance,
                         preferences = conoscopicPreferences,
-                        isPlaying = false
+                        isPlaying = false,
+                        arpeggiateCycles = arpeggiateCycles
                     ).opticalState
                     val melodyTarget = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
                         sectionData = sectionData,
@@ -444,7 +446,8 @@ internal fun PlaybackTab(
                         globalTranspose = globalTranspose,
                         useRelativeIonianContext = useRelativeIonianContext,
                         preferences = conoscopicPreferences,
-                        isPlaying = false
+                        isPlaying = false,
+                        arpeggiateCycles = arpeggiateCycles
                     ).opticalState
                     var frames = 0
                     while (isActive && frames < 60) {
@@ -465,7 +468,8 @@ internal fun PlaybackTab(
                         useRelativeIonianContext = useRelativeIonianContext,
                         melodyChordBalance = melodyChordBalance,
                         preferences = conoscopicPreferences,
-                        isPlaying = false
+                        isPlaying = false,
+                        arpeggiateCycles = arpeggiateCycles
                     ).opticalState
                     var frames = 0
                     while (isActive && frames < 60) {
@@ -1293,6 +1297,7 @@ internal fun PlaybackTab(
                 isSimpleMode,
                 useRelativeIonianContext,
                 melodyChordBalance,
+                arpeggiateCycles,
                 conoscopicPreferences
             ) {
                 ConoscopicHarmonicMapper.targetFrameAtBeat(
@@ -1302,7 +1307,8 @@ internal fun PlaybackTab(
                     isSimpleMode = isSimpleMode,
                     useRelativeIonianContext = useRelativeIonianContext,
                     melodyChordBalance = melodyChordBalance,
-                    preferences = conoscopicPreferences
+                    preferences = conoscopicPreferences,
+                    arpeggiateCycles = arpeggiateCycles
                 )
             }
             val chordHudFrame = remember(
@@ -1312,6 +1318,7 @@ internal fun PlaybackTab(
                 isSimpleMode,
                 useRelativeIonianContext,
                 melodyChordBalance,
+                arpeggiateCycles,
                 conoscopicPreferences
             ) {
                 if (conoscopicPreferences.splitChordAndMelody) {
@@ -1322,7 +1329,8 @@ internal fun PlaybackTab(
                         isSimpleMode = isSimpleMode,
                         useRelativeIonianContext = useRelativeIonianContext,
                         melodyChordBalance = melodyChordBalance,
-                        preferences = conoscopicPreferences
+                        preferences = conoscopicPreferences,
+                        arpeggiateCycles = arpeggiateCycles
                     )
                 } else {
                     null
@@ -1333,6 +1341,7 @@ internal fun PlaybackTab(
                 hudBeat,
                 globalTranspose,
                 useRelativeIonianContext,
+                arpeggiateCycles,
                 conoscopicPreferences
             ) {
                 if (conoscopicPreferences.splitChordAndMelody) {
@@ -1341,7 +1350,8 @@ internal fun PlaybackTab(
                         beat = hudBeat,
                         globalTranspose = globalTranspose,
                         useRelativeIonianContext = useRelativeIonianContext,
-                        preferences = conoscopicPreferences
+                        preferences = conoscopicPreferences,
+                        arpeggiateCycles = arpeggiateCycles
                     )
                 } else {
                     null
@@ -1352,6 +1362,7 @@ internal fun PlaybackTab(
             val latestIsSimpleMode by rememberUpdatedState(isSimpleMode)
             val latestLockInMajor by rememberUpdatedState(useRelativeIonianContext)
             val latestMelodyBalance by rememberUpdatedState(melodyChordBalance)
+            val latestArpeggiateCycles by rememberUpdatedState(arpeggiateCycles)
             val latestConoscopicPrefs by rememberUpdatedState(conoscopicPreferences)
             val latestIsScrubbing by rememberUpdatedState(isScrubbing)
             val latestScrubBeat by rememberUpdatedState(currentBeat)
@@ -1377,7 +1388,8 @@ internal fun PlaybackTab(
                         useRelativeIonianContext = latestLockInMajor,
                         melodyChordBalance = latestMelodyBalance,
                         preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing
+                        isPlaying = latestIsPlaying && !latestIsScrubbing,
+                        arpeggiateCycles = latestArpeggiateCycles
                     )
                     val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
                     conoscopicSmoother.step(
@@ -1405,7 +1417,8 @@ internal fun PlaybackTab(
                         useRelativeIonianContext = latestLockInMajor,
                         melodyChordBalance = latestMelodyBalance,
                         preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing
+                        isPlaying = latestIsPlaying && !latestIsScrubbing,
+                        arpeggiateCycles = latestArpeggiateCycles
                     )
                     val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
                     conoscopicChordSmoother.step(
@@ -1433,7 +1446,8 @@ internal fun PlaybackTab(
                         useRelativeIonianContext = latestLockInMajor,
                         melodyChordBalance = latestMelodyBalance,
                         preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing
+                        isPlaying = latestIsPlaying && !latestIsScrubbing,
+                        arpeggiateCycles = latestArpeggiateCycles
                     )
                     val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
                     conoscopicMelodySmoother.step(

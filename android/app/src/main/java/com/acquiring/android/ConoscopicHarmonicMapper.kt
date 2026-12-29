@@ -294,7 +294,6 @@ internal object ConoscopicHarmonicMapper {
                 val voicing = ChordVoicing.build(chord, key)
                 val fullNotes = (voicing?.tones?.map { it.midi } ?: interpretation.midi)
                     .filter { it > 0 }
-                    .distinct()
                     .toIntArray()
                 val resolvedRoot = ChordInterpreter.resolveChordRoot(chord, key)
                 val rootMidi = resolvedRoot?.simpleModePitch?.toAudioNoteNumber()
@@ -502,6 +501,19 @@ internal object ConoscopicHarmonicMapper {
         )
     }
 
+    internal fun activeArpeggioToneIndex(
+        chord: ConoscopicChordSnapshot?,
+        beat: Double,
+        isSimpleMode: Boolean,
+        arpeggiateCycles: Double
+    ): Int {
+        if (chord == null || isSimpleMode || arpeggiateCycles <= 0.0 || chord.fullMidiNotes.size <= 1) {
+            return -1
+        }
+        val elapsedBeats = (beat - chord.startBeat).coerceAtLeast(0.0)
+        return arpeggioToneIndex(elapsedBeats, chord.fullMidiNotes.size, arpeggiateCycles)
+    }
+
     /**
      * Evaluates the instantaneous target [ConoscopicHarmonicFrame] at [beat] in Combined mode.
      */
@@ -513,7 +525,8 @@ internal object ConoscopicHarmonicMapper {
         useRelativeIonianContext: Boolean,
         melodyChordBalance: Float,
         preferences: ConoscopicVisualPreferences,
-        isPlaying: Boolean = false
+        isPlaying: Boolean = false,
+        arpeggiateCycles: Double = 0.0
     ): ConoscopicHarmonicFrame = evaluateHarmonicFrame(
         sectionData = sectionData,
         beat = beat,
@@ -523,7 +536,8 @@ internal object ConoscopicHarmonicMapper {
         melodyChordBalance = melodyChordBalance,
         preferences = preferences,
         includeMelodyOverlay = preferences.includeMelody,
-        isPlaying = isPlaying
+        isPlaying = isPlaying,
+        arpeggiateCycles = arpeggiateCycles
     )
 
     /**
@@ -538,7 +552,8 @@ internal object ConoscopicHarmonicMapper {
         useRelativeIonianContext: Boolean,
         melodyChordBalance: Float,
         preferences: ConoscopicVisualPreferences,
-        isPlaying: Boolean = false
+        isPlaying: Boolean = false,
+        arpeggiateCycles: Double = 0.0
     ): ConoscopicHarmonicFrame = evaluateHarmonicFrame(
         sectionData = sectionData,
         beat = beat,
@@ -548,7 +563,8 @@ internal object ConoscopicHarmonicMapper {
         melodyChordBalance = melodyChordBalance,
         preferences = preferences,
         includeMelodyOverlay = false,
-        isPlaying = isPlaying
+        isPlaying = isPlaying,
+        arpeggiateCycles = arpeggiateCycles
     )
 
     /**
@@ -565,7 +581,8 @@ internal object ConoscopicHarmonicMapper {
         globalTranspose: Int,
         useRelativeIonianContext: Boolean,
         preferences: ConoscopicVisualPreferences,
-        isPlaying: Boolean = false
+        isPlaying: Boolean = false,
+        arpeggiateCycles: Double = 0.0
     ): ConoscopicHarmonicFrame {
         val melody = sectionData.melodyAtBeat(beat)
         val chord = sectionData.chordAtBeat(beat)
@@ -618,8 +635,15 @@ internal object ConoscopicHarmonicMapper {
 
         // Build primary melody spectral line + decaying previous-note trail across melodic leaps
         val rawLines = mutableListOf<ConoscopicSpectralLine>()
+        val arpChordIdx = activeArpeggioToneIndex(chord, beat, isSimpleMode = false, arpeggiateCycles = arpeggiateCycles)
         val partnerMidis = buildList {
-            chord?.fullMidiNotes?.forEach { add(it) }
+            if (chord != null) {
+                if (arpChordIdx >= 0) {
+                    add(chord.fullMidiNotes[arpChordIdx])
+                } else {
+                    chord.fullMidiNotes.forEach { add(it) }
+                }
+            }
             melody.prevMidiNote?.let { add(it) }
         }
         val (melConsT, melConsLcm) = effectiveConsonanceForPitch(melody.midiNote, semitones, partnerMidis)
@@ -789,7 +813,8 @@ internal object ConoscopicHarmonicMapper {
         melodyChordBalance: Float,
         preferences: ConoscopicVisualPreferences,
         includeMelodyOverlay: Boolean,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        arpeggiateCycles: Double = 0.0
     ): ConoscopicHarmonicFrame {
         val chord = sectionData.chordAtBeat(beat)
         val melody = if (includeMelodyOverlay) sectionData.melodyAtBeat(beat) else null
@@ -804,7 +829,8 @@ internal object ConoscopicHarmonicMapper {
             useRelativeIonianContext = useRelativeIonianContext,
             melodyChordBalance = melodyChordBalance,
             mode = preferences.frequencyMode,
-            scheme = preferences.colorScheme
+            scheme = preferences.colorScheme,
+            arpeggiateCycles = arpeggiateCycles
         )
         val (shaderLines, bandSharpness) = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
             ConoscopicOptics.buildMichelLevyContinuum(hudLines) to CONOSCOPIC_BLEND_BAND_SHARPNESS
@@ -899,7 +925,21 @@ internal object ConoscopicHarmonicMapper {
             melodyRhoRad = computeMelodyOpticalActivityRad(melody, chord, beat)
         }
 
-        val onsetSurge = 0.16f * exp(-4.0f * chordProgress)
+        val arpIdx = activeArpeggioToneIndex(chord, beat, isSimpleMode, arpeggiateCycles)
+        val arpSlotProgress = if (arpIdx >= 0) {
+            arpeggioSlotProgress(
+                (beat - chord.startBeat).coerceAtLeast(0.0),
+                chord.fullMidiNotes.size,
+                arpeggiateCycles
+            ).toFloat()
+        } else {
+            1f
+        }
+        val onsetSurge = if (arpIdx >= 0) {
+            0.12f * exp(-5.0f * arpSlotProgress)
+        } else {
+            0.16f * exp(-4.0f * chordProgress)
+        }
         val beatPulse = if (isPlaying) {
             val beatWave = cos((beat - 1.0) * 2.0 * PI).toFloat()
             beatWave * (0.035f + 0.065f * chord.harmonicTension)
@@ -912,7 +952,11 @@ internal object ConoscopicHarmonicMapper {
         val effectiveHalfAngleDeg = (chord.opticHalfAngleDeg + melodySplitBoostDeg).coerceIn(0f, 34f)
         val effectiveCutTiltDeg = (chord.cutTiltDeg + melodyTiltBoostDeg).coerceIn(0f, 28f)
         val effectiveOpticalActivityRad = (chord.baseOpticalActivityRad + melodyRhoRad).coerceIn(-1.45f, 1.45f)
-        val attackBrightness = 0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * chord.harmonicTension
+        val attackBrightness = if (arpIdx >= 0) {
+            0.90f + 0.16f * exp(-5.0f * arpSlotProgress) + 0.06f * chord.harmonicTension
+        } else {
+            0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * chord.harmonicTension
+        }
 
         val opticalState = ConoscopicOpticalState(
             stageAngleRad = stageAngleDeg * DEG_TO_RAD,
@@ -1240,17 +1284,21 @@ internal object ConoscopicHarmonicMapper {
         useRelativeIonianContext: Boolean,
         melodyChordBalance: Float,
         mode: ConoscopicFrequencyMode,
-        scheme: ConoscopicColorScheme
+        scheme: ConoscopicColorScheme,
+        arpeggiateCycles: Double = 0.0
     ): List<ConoscopicSpectralLine> {
         val rawLines = mutableListOf<ConoscopicSpectralLine>()
         val chordGain = (1f - melodyChordBalance).coerceIn(0.18f, 1f)
         val melodyGain = melodyChordBalance.coerceIn(0.18f, 1f)
+        val arpIndex = activeArpeggioToneIndex(chord, beat, isSimpleMode, arpeggiateCycles)
 
         // Collect all simultaneously sounding pitches for pairwise Just Intonation interval consonance
         val allSoundingMidis = buildList {
             if (chord != null) {
                 if (isSimpleMode) {
                     (chord.rootMidiNote ?: chord.fullMidiNotes.firstOrNull())?.let { add(it) }
+                } else if (arpIndex >= 0) {
+                    add(chord.fullMidiNotes[arpIndex])
                 } else {
                     chord.fullMidiNotes.take(CONOSCOPIC_MAX_SPECTRAL_LINES - 1).forEach { add(it) }
                 }
@@ -1291,6 +1339,48 @@ internal object ConoscopicHarmonicMapper {
                         consonanceLcmOverride = consLcm
                     )
                 }
+            } else if (arpIndex >= 0) {
+                val midi = chord.fullMidiNotes[arpIndex]
+                val semi = if (useRelativeIonianContext) {
+                    chord.toneSemitonesFromMajor[arpIndex]
+                } else {
+                    chord.toneSemitonesFromKey[arpIndex]
+                }
+                val deg = if (useRelativeIonianContext) {
+                    chord.toneDegreesInMajor[arpIndex]
+                } else {
+                    chord.toneDegreesInKey[arpIndex]
+                }
+                val isChrom = if (useRelativeIonianContext) {
+                    chord.toneChromaticInMajor[arpIndex]
+                } else {
+                    chord.toneChromaticInKey[arpIndex]
+                }
+                val degLbl = if (useRelativeIonianContext) {
+                    chord.toneLabelsInMajor[arpIndex]
+                } else {
+                    chord.toneLabelsInKey[arpIndex]
+                }
+                val (consT, consLcm) = effectiveConsonanceForPitch(midi, semi, allSoundingMidis)
+                val slotProgress = arpeggioSlotProgress(
+                    (beat - chord.startBeat).coerceAtLeast(0.0),
+                    chord.fullMidiNotes.size,
+                    arpeggiateCycles
+                ).toFloat()
+                val arpBloom = 0.85f + 0.30f * exp(-5.0f * slotProgress)
+                rawLines += ConoscopicOptics.makeSpectralLine(
+                    midiNote = midi + globalTranspose,
+                    weight = chordGain * arpBloom,
+                    mode = mode,
+                    isMelody = false,
+                    scheme = scheme,
+                    semitonesFromTonic = semi,
+                    scaleDegreeNum = deg,
+                    scaleDegreeLabel = degLbl,
+                    isChromatic = isChrom,
+                    consonanceNormalizedOverride = consT,
+                    consonanceLcmOverride = consLcm
+                )
             } else {
                 val count = chord.fullMidiNotes.size.coerceAtLeast(1)
                 val perToneBase = chordGain / count.toFloat().coerceAtMost(4f)
@@ -1587,6 +1677,8 @@ internal class ConoscopicTargetCache(
     private var lastBalance: Float = Float.NaN
     private var lastPrefs: ConoscopicVisualPreferences? = null
     private var lastPlaying: Boolean = false
+    private var lastArpeggiateCycles: Double = Double.NaN
+    private var lastArpToneIndex: Int = -1
     private var cachedLines: List<ConoscopicSpectralLine> = emptyList()
     private var cachedBaseState: ConoscopicOpticalState? = null
 
@@ -1598,7 +1690,8 @@ internal class ConoscopicTargetCache(
         useRelativeIonianContext: Boolean,
         melodyChordBalance: Float,
         preferences: ConoscopicVisualPreferences,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        arpeggiateCycles: Double = 0.0
     ): ConoscopicOpticalState {
         val chord = sectionData.chordAtBeat(beat)
         val melody = when (layerTarget) {
@@ -1606,6 +1699,12 @@ internal class ConoscopicTargetCache(
             ConoscopicLayerTarget.MELODY_ONLY -> sectionData.melodyAtBeat(beat)
             ConoscopicLayerTarget.COMBINED -> if (preferences.includeMelody) sectionData.melodyAtBeat(beat) else null
         }
+        val arpToneIndex = ConoscopicHarmonicMapper.activeArpeggioToneIndex(
+            chord = chord,
+            beat = beat,
+            isSimpleMode = if (layerTarget == ConoscopicLayerTarget.MELODY_ONLY) false else isSimpleMode,
+            arpeggiateCycles = arpeggiateCycles
+        )
 
         // For MELODY_ONLY with an active previous-note interval trail (<0.45 beats), let the decaying
         // trail weight update smoothly rather than freezing on cache hit.
@@ -1624,7 +1723,9 @@ internal class ConoscopicTargetCache(
             useRelativeIonianContext == lastLockInMajor &&
             melodyChordBalance == lastBalance &&
             preferences == lastPrefs &&
-            isPlaying == lastPlaying
+            isPlaying == lastPlaying &&
+            arpeggiateCycles == lastArpeggiateCycles &&
+            arpToneIndex == lastArpToneIndex
 
         if (!hit) {
             val frame = when (layerTarget) {
@@ -1636,7 +1737,8 @@ internal class ConoscopicTargetCache(
                     useRelativeIonianContext = useRelativeIonianContext,
                     melodyChordBalance = melodyChordBalance,
                     preferences = preferences,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    arpeggiateCycles = arpeggiateCycles
                 )
 
                 ConoscopicLayerTarget.CHORD_ONLY -> ConoscopicHarmonicMapper.targetChordFrameAtBeat(
@@ -1647,7 +1749,8 @@ internal class ConoscopicTargetCache(
                     useRelativeIonianContext = useRelativeIonianContext,
                     melodyChordBalance = melodyChordBalance,
                     preferences = preferences,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    arpeggiateCycles = arpeggiateCycles
                 )
 
                 ConoscopicLayerTarget.MELODY_ONLY -> ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
@@ -1656,7 +1759,8 @@ internal class ConoscopicTargetCache(
                     globalTranspose = globalTranspose,
                     useRelativeIonianContext = useRelativeIonianContext,
                     preferences = preferences,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    arpeggiateCycles = arpeggiateCycles
                 )
             }
             lastSection = sectionData
@@ -1668,6 +1772,8 @@ internal class ConoscopicTargetCache(
             lastBalance = melodyChordBalance
             lastPrefs = preferences
             lastPlaying = isPlaying
+            lastArpeggiateCycles = arpeggiateCycles
+            lastArpToneIndex = arpToneIndex
             cachedBaseState = frame.opticalState
             cachedLines = frame.opticalState.lines
             return frame.opticalState
@@ -1710,7 +1816,20 @@ internal class ConoscopicTargetCache(
 
         val chordDuration = (chord.endBeat - chord.startBeat).coerceAtLeast(0.25)
         val chordProgress = ((beat - chord.startBeat) / chordDuration).toFloat().coerceIn(0f, 1f)
-        val onsetSurge = 0.16f * exp(-4.0f * chordProgress)
+        val arpSlotProgress = if (arpToneIndex >= 0) {
+            arpeggioSlotProgress(
+                (beat - chord.startBeat).coerceAtLeast(0.0),
+                chord.fullMidiNotes.size,
+                arpeggiateCycles
+            ).toFloat()
+        } else {
+            1f
+        }
+        val onsetSurge = if (arpToneIndex >= 0) {
+            0.12f * exp(-5.0f * arpSlotProgress)
+        } else {
+            0.16f * exp(-4.0f * chordProgress)
+        }
         val beatPulse = cos((beat - 1.0) * 2.0 * PI).toFloat() * (0.035f + 0.065f * chord.harmonicTension)
 
         var melodyThicknessOffset = 0f
@@ -1723,7 +1842,11 @@ internal class ConoscopicTargetCache(
             melodyThicknessOffset = (leapFactor * 0.22f * melEnv) + (pitchHeightFactor * 0.12f)
         }
         val thicknessScale = (1f + onsetSurge + beatPulse + melodyThicknessOffset).coerceIn(0.76f, 1.42f)
-        val attackBrightness = 0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * chord.harmonicTension
+        val attackBrightness = if (arpToneIndex >= 0) {
+            0.90f + 0.16f * exp(-5.0f * arpSlotProgress) + 0.06f * chord.harmonicTension
+        } else {
+            0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * chord.harmonicTension
+        }
 
         return base.copy(
             stageAngleRad = (baseStageDeg + precessionDeg) * degToRad,
