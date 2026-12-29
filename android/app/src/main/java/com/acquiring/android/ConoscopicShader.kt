@@ -21,9 +21,11 @@ import androidx.compose.ui.graphics.nativeCanvas
  * - Abbe-sine + Snell refraction into a 0.24 mm optical crystal slab
  * - Bertin biaxial retardation with Cauchy birefringence dispersion
  * - Biot-Fresnel eigen-vibration bisector
- * - Exact unitary SU(2) gyrotropic Jones matrix (authentic quartz Airy spirals with Biot nu^2 dispersion)
+ * - Exact unitary SU(2) gyrotropic Jones matrix (quartz Airy spirals with Biot nu^2 dispersion)
  * - Optional 45-degree compensator plate (lambda gypsum / quarter-wave mica)
- * - Discrete musical-frequency spectral summation across active chord & melody tones
+ * - High-finesse sharpened hue-demixed ribbons with melatope-safe phase stagger for discrete
+ *   scale-degree color clarity (`uBandSharpness > 1`), seamlessly blending to pure classical
+ *   additive interference (`uBandSharpness = 1`) for Blend & Michel-Levy modes
  */
 internal const val CONOSCOPIC_AGSL_SHADER = """
 uniform float2 uResolution;
@@ -39,6 +41,7 @@ uniform float uCompensatorNm;
 uniform float uOpticalActivity;
 uniform float uDispersion;
 uniform float uThicknessScale;
+uniform float uBandSharpness;
 uniform float uOverallIntensity;
 uniform float uShowCrosshairs;
 uniform int uLineCount;
@@ -47,6 +50,7 @@ uniform float uWeight[8];
 uniform float uColorR[8];
 uniform float uColorG[8];
 uniform float uColorB[8];
+uniform float uPhaseOffset[8];
 
 const float PI = 3.14159265;
 const float SPEED_OF_LIGHT_NM_THZ = 299792.458;
@@ -62,9 +66,10 @@ float jonesTransmission(
     float freqTHz,
     float polAngle,
     float anaAngle,
-    float optActRad
+    float optActRad,
+    float phaseOffsetRad
 ) {
-    float delta = 2.0 * PI * gammaNm * freqTHz / SPEED_OF_LIGHT_NM_THZ;
+    float delta = 2.0 * PI * gammaNm * freqTHz / SPEED_OF_LIGHT_NM_THZ + phaseOffsetRad;
     float freqRatio = freqTHz / REF_FREQ_THZ;
     float twoRho = 2.0 * optActRad * freqRatio * freqRatio;
 
@@ -162,6 +167,7 @@ float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi,
     float baseGammaNm = uOpticSign * THICKNESS_NM * uThicknessScale * uBirefringence * sin1 * sin2 / szLab;
     float axialFactor = max(abs(dot1), abs(dot2)) * sXtal.z / szLab;
     float effectiveRho = uOpticalActivity * axialFactor;
+    float melatopeMask = smoothstep(0.0, 220.0, abs(baseGammaNm));
 
     // 4. Biot-Fresnel eigen-vibration azimuth
     float3 p1 = a1 - sXtal * dot1;
@@ -202,8 +208,16 @@ float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi,
     float labY = r1x * sinSt + r1y * cosSt;
     float slowAzimuth = atan(labY, labX);
 
-    // 6. Sum spectral transmission across active musical pitch lines with Cauchy dispersion
-    float3 acc = float3(0.0);
+    // 6. Spectral summation + sharpened dominant-hue demixing for crisp discrete scale-degree ribbons
+    float sharpness = clamp(uBandSharpness, 1.0, 4.0);
+    float sepMix = clamp((sharpness - 1.0) / 1.8, 0.0, 1.0);
+    float countF = max(float(uLineCount), 1.0);
+
+    float3 accAdd = float3(0.0);
+    float3 accDom = float3(0.0);
+    float sumDomWeight = 0.0;
+    float maxIntensity = 0.0;
+
     for (int i = 0; i < 8; i++) {
         if (i < uLineCount) {
             float w = uWeight[i];
@@ -217,15 +231,28 @@ float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi,
                     freq,
                     uPolarizerAngle,
                     uAnalyzerAngle,
-                    effectiveRho
+                    effectiveRho,
+                    uPhaseOffset[i] * melatopeMask
                 );
-                acc += float3(uColorR[i], uColorG[i], uColorB[i]) * (t * w);
+                float3 col = float3(uColorR[i], uColorG[i], uColorB[i]);
+                accAdd += col * (t * w);
+
+                float tSharp = pow(max(t, 1e-5), sharpness);
+                float dw = tSharp * w;
+                accDom += col * dw;
+                sumDomWeight += dw;
+                maxIntensity = max(maxIntensity, tSharp * sqrt(w * countF));
             }
         }
     }
 
+    float3 crispColor = (sumDomWeight > 1e-5)
+        ? (accDom / sumDomWeight) * clamp(maxIntensity * 1.18, 0.0, 1.75) * 1.38
+        : float3(0.0);
+    float3 blended = mix(accAdd * 1.95, crispColor, sepMix);
+
     float vignette = 1.0 - 0.12 * r2;
-    return acc * (1.95 * uOverallIntensity * vignette);
+    return blended * (uOverallIntensity * vignette);
 }
 
 float3 toneMapAndGamma(float3 linearRgb) {
@@ -286,6 +313,7 @@ private class ConoscopicUniformBuffers {
     val colorR = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val colorG = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val colorB = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val phaseOffset = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
 
     fun fillFrom(lines: List<ConoscopicSpectralLine>): Int {
         val count = minOf(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
@@ -297,12 +325,14 @@ private class ConoscopicUniformBuffers {
                 colorR[i] = line.linearR
                 colorG[i] = line.linearG
                 colorB[i] = line.linearB
+                phaseOffset[i] = line.phaseOffsetRad
             } else {
                 freqTHz[i] = 550f
                 weight[i] = 0f
                 colorR[i] = 0f
                 colorG[i] = 0f
                 colorB[i] = 0f
+                phaseOffset[i] = 0f
             }
         }
         return count
@@ -324,7 +354,6 @@ internal class ConoscopicSoftwareRenderer(private val gridSize: Int = 144) {
         val invHalf = 2f / gridSize.toFloat()
         var idx = 0
         for (py in 0 until gridSize) {
-            // Flip Y so +v points up
             val v = 1f - (py + 0.5f) * invHalf
             for (px in 0 until gridSize) {
                 val u = (px + 0.5f) * invHalf - 1f
@@ -387,6 +416,7 @@ private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
         shader.setFloatUniform("uOpticalActivity", state.opticalActivityRad)
         shader.setFloatUniform("uDispersion", state.dispersion)
         shader.setFloatUniform("uThicknessScale", state.thicknessScale)
+        shader.setFloatUniform("uBandSharpness", state.bandSharpness)
         shader.setFloatUniform("uOverallIntensity", state.overallIntensity)
         shader.setFloatUniform("uShowCrosshairs", if (showCrosshairs) 1f else 0f)
         shader.setIntUniform("uLineCount", count)
@@ -395,6 +425,7 @@ private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
         shader.setFloatUniform("uColorR", buffers.colorR)
         shader.setFloatUniform("uColorG", buffers.colorG)
         shader.setFloatUniform("uColorB", buffers.colorB)
+        shader.setFloatUniform("uPhaseOffset", buffers.phaseOffset)
         canvas.drawRect(0f, 0f, width, height, paint)
     }
 }

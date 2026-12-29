@@ -339,18 +339,99 @@ class ConoscopicOpticsTest {
         assertTrue(ConoscopicOptics.consonanceNormalized(20) < ConoscopicOptics.consonanceNormalized(120))
         assertTrue(ConoscopicOptics.consonanceNormalized(120) < ConoscopicOptics.consonanceNormalized(1440))
 
-        // Cool consonant -> emerald -> hot dissonant progression
+        // Warm consonant -> seafoam/cyan -> cold blue dissonant progression
         val unison = ConoscopicOptics.consonanceColorForSemitones(0)
         val fifth = ConoscopicOptics.consonanceColorForSemitones(7)
+        val fourth = ConoscopicOptics.consonanceColorForSemitones(5)
         val majThird = ConoscopicOptics.consonanceColorForSemitones(4)
         val majSeventh = ConoscopicOptics.consonanceColorForSemitones(11)
+        val minSecond = ConoscopicOptics.consonanceColorForSemitones(1)
         val tritone = ConoscopicOptics.consonanceColorForSemitones(6)
 
-        assertTrue("Unison should be bright cool white/cyan", unison.b > 0.6f && unison.r > 0.5f)
-        assertTrue("Perfect 5th should be cool sapphire blue", fifth.b > fifth.r)
-        assertTrue("Major 3rd should be emerald green", majThird.g > majThird.r && majThird.g > majThird.b)
-        assertTrue("Major 7th should be hot fiery orange", majSeventh.r > majSeventh.g && majSeventh.r > majSeventh.b)
-        assertTrue("Tritone should be electric crimson-magenta", tritone.r > tritone.g && tritone.b > tritone.g)
+        assertEquals(unison, ConoscopicOptics.consonanceColorForNormalized(0f))
+        assertEquals(tritone, ConoscopicOptics.consonanceColorForNormalized(1f))
+
+        assertTrue("Unison should be warm ember red-orange", unison.r > unison.g && unison.r > unison.b * 3f)
+        assertTrue("Perfect 5th should be molten warm orange", fifth.r > fifth.g && fifth.r > fifth.b * 2f)
+        assertTrue("Perfect 4th should be warm honey gold", fourth.r > fourth.b * 2f && fourth.g > fourth.b)
+        assertTrue("Major 3rd should be warm champagne-yellow", majThird.r > majThird.b && majThird.g > majThird.b)
+        assertTrue("Major 7th should be vivid cobalt blue", majSeventh.b > majSeventh.r && majSeventh.b > majSeventh.g)
+        assertTrue("minor 2nd should be deep electric royal blue", minSecond.b > minSecond.r && minSecond.b > minSecond.g)
+        assertTrue("Tritone should be frigid sapphire-indigo blue", tritone.b > tritone.r && tritone.b > tritone.g)
+    }
+
+    @Test
+    fun crispDiscreteBandSeparationPreservesDarkMelatopeAndAvoidsWhiteWash() {
+        val red = ConoscopicOptics.colorForSpectralLine(550f, 545f, 0, 1, false, ConoscopicColorScheme.SACRED_DEGREE)
+        val yellow = ConoscopicOptics.colorForSpectralLine(550f, 545f, 4, 3, false, ConoscopicColorScheme.SACRED_DEGREE)
+        val blue = ConoscopicOptics.colorForSpectralLine(550f, 545f, 7, 5, false, ConoscopicColorScheme.SACRED_DEGREE)
+
+        fun buildLines(stagger: Boolean): List<ConoscopicSpectralLine> {
+            val step = if (stagger) (PI / 3.0).toFloat() else 0f
+            return listOf(
+                ConoscopicSpectralLine(60, "C", "1̂", 575f, 521f, 0.34f, red.r, red.g, red.b, phaseOffsetRad = 0f * step),
+                ConoscopicSpectralLine(64, "E", "3̂", 575f, 521f, 0.33f, yellow.r, yellow.g, yellow.b, phaseOffsetRad = 1f * step),
+                ConoscopicSpectralLine(67, "G", "5̂", 575f, 521f, 0.33f, blue.r, blue.g, blue.b, phaseOffsetRad = 2f * step)
+            )
+        }
+
+        val crispState = ConoscopicOpticalState(
+            stageAngleRad = 0f,
+            opticHalfAngleRad = 0f,
+            birefringence = 0.036f,
+            opticSign = 1f,
+            bandSharpness = CONOSCOPIC_CRISP_BAND_SHARPNESS,
+            lines = buildLines(stagger = true)
+        )
+        val blendState = crispState.copy(
+            bandSharpness = CONOSCOPIC_BLEND_BAND_SHARPNESS,
+            lines = buildLines(stagger = false)
+        )
+
+        val scratch = FloatArray(3)
+        // Center melatope (0, 0) where Gamma == 0 must stay identically dark regardless of phase stagger
+        val centerCrisp = ConoscopicOptics.evaluatePixelArgb(0f, 0f, crispState, showCrosshairs = false, scratchRay = scratch)
+        val centerBlend = ConoscopicOptics.evaluatePixelArgb(0f, 0f, blendState, showCrosshairs = false, scratchRay = scratch)
+        assertEquals("Melatope center at Gamma=0 must stay unaffected by phase stagger", centerBlend, centerCrisp)
+
+        // Scan diagonal across interference rings: Crisp mode yields distinct red, yellow, and blue ribbons
+        var sawRedDominant = false
+        var sawYellowDominant = false
+        var sawBlueDominant = false
+        var crispChromaSum = 0.0
+        var blendChromaSum = 0.0
+        var samples = 0
+        for (i in 20..85) {
+            val coord = (i / 100f) * 0.7071f
+            val cPix = ConoscopicOptics.evaluatePixelArgb(coord, coord, crispState, showCrosshairs = false, scratchRay = scratch)
+            val bPix = ConoscopicOptics.evaluatePixelArgb(coord, coord, blendState, showCrosshairs = false, scratchRay = scratch)
+            val cr = (cPix shr 16) and 0xFF
+            val cg = (cPix shr 8) and 0xFF
+            val cb = cPix and 0xFF
+            val br = (bPix shr 16) and 0xFF
+            val bg = (bPix shr 8) and 0xFF
+            val bb = bPix and 0xFF
+            val cMax = maxOf(cr, cg, cb)
+            val cMin = minOf(cr, cg, cb)
+            val bMax = maxOf(br, bg, bb)
+            val bMin = minOf(br, bg, bb)
+            if (cMax > 70) {
+                crispChromaSum += (cMax - cMin).toDouble() / cMax.toDouble()
+                blendChromaSum += if (bMax > 0) (bMax - bMin).toDouble() / bMax.toDouble() else 0.0
+                samples++
+                if (cr > cg + 45 && cr > cb + 45) sawRedDominant = true
+                if (cr > cb + 45 && cg > cb + 45) sawYellowDominant = true
+                if (cb > cr + 45 && cb > cg + 45) sawBlueDominant = true
+            }
+        }
+        assertTrue("Expected bright diagonal ring samples", samples > 10)
+        assertTrue("Crisp mode should reveal distinct red ribbons", sawRedDominant)
+        assertTrue("Crisp mode should reveal distinct yellow ribbons", sawYellowDominant)
+        assertTrue("Crisp mode should reveal distinct blue ribbons", sawBlueDominant)
+        assertTrue(
+            "Crisp mode mean chromatic purity (${crispChromaSum / samples}) must exceed additive blend (${blendChromaSum / samples})",
+            crispChromaSum / samples > blendChromaSum / samples + 0.15
+        )
     }
 
     @Test

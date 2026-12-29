@@ -36,6 +36,8 @@ internal data class ConoscopicChordSnapshot(
     val toneDegreesInMajor: IntArray,
     val toneChromaticInKey: BooleanArray,
     val toneChromaticInMajor: BooleanArray,
+    val toneLabelsInKey: Array<String>,
+    val toneLabelsInMajor: Array<String>,
     val rootMidiNote: Int?,
     val rootSemitonesFromKey: Int,
     val rootSemitonesFromMajor: Int,
@@ -145,6 +147,7 @@ internal data class ConoscopicVisualPreferences(
     val parallelPolars: Boolean = false,
     val includeMelody: Boolean = true,
     val splitChordAndMelody: Boolean = false,
+    val crispDiscreteBands: Boolean = true,
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true
 )
@@ -197,6 +200,57 @@ internal object ConoscopicHarmonicMapper {
         val exactIdx = scaleIntervals.indexOf(semi)
         if (exactIdx >= 0) return (exactIdx + 1) to false
         return MAJOR_DEGREE_BY_SEMITONE[semi] to true
+    }
+
+    private fun degreeLabelInScale(semitones: Int, scaleIntervals: List<Int>): String {
+        val semi = Math.floorMod(semitones, 12)
+        val exactIdx = scaleIntervals.indexOf(semi)
+        if (exactIdx >= 0) return "${exactIdx + 1}\u0302"
+        return MAJOR_DEGREE_LABEL_BY_SEMITONE[semi]
+    }
+
+    /**
+     * Combines tonic consonance and worst pairwise interval consonance against simultaneously
+     * sounding partner pitches (`50%` tonic Tenney height + `50%` worst pairwise interval Tenney
+     * height), returning `(effectiveNormalizedT, displayMaxLcm)`.
+     */
+    private fun effectiveConsonanceForPitch(
+        midiNote: Int,
+        semitonesFromTonic: Int,
+        partnerMidis: List<Int>
+    ): Pair<Float, Int> {
+        val tonicLcm = ConoscopicOptics.justIntonationLcm(semitonesFromTonic)
+        val tTonic = ConoscopicOptics.consonanceNormalized(tonicLcm)
+        var worstPairLcm = 0
+        for (partner in partnerMidis) {
+            val diff = abs(partner - midiNote) % 12
+            if (diff == 0) continue
+            val pairLcm = ConoscopicOptics.justIntonationLcm(diff)
+            if (pairLcm > worstPairLcm) worstPairLcm = pairLcm
+        }
+        if (worstPairLcm == 0) {
+            return tTonic to tonicLcm
+        }
+        val tPair = ConoscopicOptics.consonanceNormalized(worstPairLcm)
+        val tEffective = (0.50f * tTonic + 0.50f * tPair).coerceIn(0f, 1f)
+        return tEffective to maxOf(tonicLcm, worstPairLcm)
+    }
+
+    private fun applyDiscreteBandStagger(
+        lines: List<ConoscopicSpectralLine>,
+        preferences: ConoscopicVisualPreferences
+    ): Pair<List<ConoscopicSpectralLine>, Float> {
+        val useCrisp = preferences.crispDiscreteBands &&
+            preferences.colorScheme != ConoscopicColorScheme.MICHEL_LEVY
+        if (!useCrisp) {
+            return lines.map { it.copy(phaseOffsetRad = 0f) } to CONOSCOPIC_BLEND_BAND_SHARPNESS
+        }
+        val count = lines.size.coerceAtLeast(1)
+        val step = (PI / count.toDouble()).toFloat()
+        val staggered = lines.mapIndexed { idx, line ->
+            line.copy(phaseOffsetRad = idx * step)
+        }
+        return staggered to CONOSCOPIC_CRISP_BAND_SHARPNESS
     }
 
     private fun formatScaleDegreeBadge(sd: String): String {
@@ -273,6 +327,8 @@ internal object ConoscopicHarmonicMapper {
                 val toneDegMajor = IntArray(fullNotes.size)
                 val toneChromKey = BooleanArray(fullNotes.size)
                 val toneChromMajor = BooleanArray(fullNotes.size)
+                val toneLblKey = Array(fullNotes.size) { "1\u0302" }
+                val toneLblMajor = Array(fullNotes.size) { "1\u0302" }
                 for (i in fullNotes.indices) {
                     val pc = Math.floorMod(fullNotes[i], 12)
                     val sKey = Math.floorMod(pc - keyTonicPc, 12)
@@ -282,8 +338,10 @@ internal object ConoscopicHarmonicMapper {
                     val (dk, ck) = degreeInfoInScale(sKey, scaleIntervals)
                     toneDegKey[i] = dk
                     toneChromKey[i] = ck
+                    toneLblKey[i] = degreeLabelInScale(sKey, scaleIntervals)
                     toneDegMajor[i] = MAJOR_DEGREE_BY_SEMITONE[sMaj]
                     toneChromMajor[i] = MAJOR_CHROMATIC_BY_SEMITONE[sMaj]
+                    toneLblMajor[i] = MAJOR_DEGREE_LABEL_BY_SEMITONE[sMaj]
                 }
 
                 val rootSemiKey = Math.floorMod(rootPc - keyTonicPc, 12)
@@ -362,6 +420,8 @@ internal object ConoscopicHarmonicMapper {
                         toneDegreesInMajor = toneDegMajor,
                         toneChromaticInKey = toneChromKey,
                         toneChromaticInMajor = toneChromMajor,
+                        toneLabelsInKey = toneLblKey,
+                        toneLabelsInMajor = toneLblMajor,
                         rootMidiNote = rootMidi,
                         rootSemitonesFromKey = rootSemiKey,
                         rootSemitonesFromMajor = rootSemiMajor,
@@ -558,6 +618,11 @@ internal object ConoscopicHarmonicMapper {
 
         // Build primary melody spectral line + decaying previous-note trail across melodic leaps
         val rawLines = mutableListOf<ConoscopicSpectralLine>()
+        val partnerMidis = buildList {
+            chord?.fullMidiNotes?.forEach { add(it) }
+            melody.prevMidiNote?.let { add(it) }
+        }
+        val (melConsT, melConsLcm) = effectiveConsonanceForPitch(melody.midiNote, semitones, partnerMidis)
         val primaryWeight = 0.80f + 0.55f * melEnv
         rawLines += ConoscopicOptics.makeSpectralLine(
             midiNote = melody.midiNote + globalTranspose,
@@ -567,7 +632,10 @@ internal object ConoscopicHarmonicMapper {
             scheme = preferences.colorScheme,
             semitonesFromTonic = semitones,
             scaleDegreeNum = degNum,
-            isChromatic = isChrom
+            scaleDegreeLabel = degLabel,
+            isChromatic = isChrom,
+            consonanceNormalizedOverride = melConsT,
+            consonanceLcmOverride = melConsLcm
         )
 
         val prevMidi = melody.prevMidiNote
@@ -587,6 +655,11 @@ internal object ConoscopicHarmonicMapper {
                     } else {
                         melody.prevScaleDegreeNum ?: 1
                     }
+                    val (prevConsT, prevConsLcm) = effectiveConsonanceForPitch(
+                        prevMidi,
+                        prevSemi,
+                        listOf(melody.midiNote)
+                    )
                     rawLines += ConoscopicOptics.makeSpectralLine(
                         midiNote = prevMidi + globalTranspose,
                         weight = trailWeight,
@@ -595,17 +668,20 @@ internal object ConoscopicHarmonicMapper {
                         scheme = preferences.colorScheme,
                         semitonesFromTonic = prevSemi,
                         scaleDegreeNum = prevDeg,
-                        isChromatic = melody.prevIsChromatic
+                        scaleDegreeLabel = "${prevDeg}\u0302",
+                        isChromatic = melody.prevIsChromatic,
+                        consonanceNormalizedOverride = prevConsT,
+                        consonanceLcmOverride = prevConsLcm
                     )
                 }
             }
         }
 
         val normalizedHudLines = normalizeAndMergeLines(rawLines)
-        val shaderLines = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
-            ConoscopicOptics.buildMichelLevyContinuum(normalizedHudLines)
+        val (shaderLines, bandSharpness) = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
+            ConoscopicOptics.buildMichelLevyContinuum(normalizedHudLines) to CONOSCOPIC_BLEND_BAND_SHARPNESS
         } else {
-            normalizedHudLines
+            applyDiscreteBandStagger(normalizedHudLines, preferences)
         }
 
         // Chord-tone relationship -> biaxial split (triad tones fuse; non-chord tones split wide)
@@ -678,6 +754,7 @@ internal object ConoscopicHarmonicMapper {
             opticalActivityRad = opticalActivityRad.coerceIn(-1.45f, 1.45f),
             dispersion = dispersion,
             thicknessScale = thicknessScale,
+            bandSharpness = bandSharpness,
             overallIntensity = intensity,
             lines = shaderLines
         )
@@ -729,10 +806,10 @@ internal object ConoscopicHarmonicMapper {
             mode = preferences.frequencyMode,
             scheme = preferences.colorScheme
         )
-        val shaderLines = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
-            ConoscopicOptics.buildMichelLevyContinuum(hudLines)
+        val (shaderLines, bandSharpness) = if (preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY) {
+            ConoscopicOptics.buildMichelLevyContinuum(hudLines) to CONOSCOPIC_BLEND_BAND_SHARPNESS
         } else {
-            hudLines
+            applyDiscreteBandStagger(hudLines, preferences)
         }
         val peakLcm = if (preferences.colorScheme == ConoscopicColorScheme.CONSONANCE) {
             hudLines.mapNotNull { it.consonanceLcm }.maxOrNull()
@@ -757,6 +834,7 @@ internal object ConoscopicHarmonicMapper {
                 opticalActivityRad = melodyRho,
                 dispersion = 0.12f,
                 thicknessScale = 1f,
+                bandSharpness = bandSharpness,
                 overallIntensity = melodyOnlyIntensity,
                 lines = shaderLines
             )
@@ -849,6 +927,7 @@ internal object ConoscopicHarmonicMapper {
             opticalActivityRad = effectiveOpticalActivityRad,
             dispersion = chord.dispersion,
             thicknessScale = thicknessScale,
+            bandSharpness = bandSharpness,
             overallIntensity = attackBrightness,
             lines = shaderLines
         )
@@ -1167,6 +1246,18 @@ internal object ConoscopicHarmonicMapper {
         val chordGain = (1f - melodyChordBalance).coerceIn(0.18f, 1f)
         val melodyGain = melodyChordBalance.coerceIn(0.18f, 1f)
 
+        // Collect all simultaneously sounding pitches for pairwise Just Intonation interval consonance
+        val allSoundingMidis = buildList {
+            if (chord != null) {
+                if (isSimpleMode) {
+                    (chord.rootMidiNote ?: chord.fullMidiNotes.firstOrNull())?.let { add(it) }
+                } else {
+                    chord.fullMidiNotes.take(CONOSCOPIC_MAX_SPECTRAL_LINES - 1).forEach { add(it) }
+                }
+            }
+            if (melody != null) add(melody.midiNote)
+        }
+
         if (chord != null) {
             val chordProgress = ((beat - chord.startBeat) /
                 (chord.endBeat - chord.startBeat).coerceAtLeast(0.25)).toFloat().coerceIn(0f, 1f)
@@ -1180,6 +1271,12 @@ internal object ConoscopicHarmonicMapper {
                     } else {
                         false
                     }
+                    val degLbl = if (useRelativeIonianContext) {
+                        MAJOR_DEGREE_LABEL_BY_SEMITONE[Math.floorMod(semi, 12)]
+                    } else {
+                        "${chord.rootScaleDegree}\u0302"
+                    }
+                    val (consT, consLcm) = effectiveConsonanceForPitch(rootMidi, semi, allSoundingMidis)
                     rawLines += ConoscopicOptics.makeSpectralLine(
                         midiNote = rootMidi + globalTranspose,
                         weight = chordGain * (0.85f + 0.30f * exp(-5.0f * chordProgress)),
@@ -1188,7 +1285,10 @@ internal object ConoscopicHarmonicMapper {
                         scheme = scheme,
                         semitonesFromTonic = semi,
                         scaleDegreeNum = deg,
-                        isChromatic = isChrom
+                        scaleDegreeLabel = degLbl,
+                        isChromatic = isChrom,
+                        consonanceNormalizedOverride = consT,
+                        consonanceLcmOverride = consLcm
                     )
                 }
             } else {
@@ -1212,12 +1312,18 @@ internal object ConoscopicHarmonicMapper {
                     } else {
                         chord.toneChromaticInKey[idx]
                     }
+                    val degLbl = if (useRelativeIonianContext) {
+                        chord.toneLabelsInMajor[idx]
+                    } else {
+                        chord.toneLabelsInKey[idx]
+                    }
+                    val (consT, consLcm) = effectiveConsonanceForPitch(midi, semi, allSoundingMidis)
                     val staggerDelay = idx * 0.06f
                     val toneBloom = 0.80f + 0.35f * exp(-5.0f * (chordProgress - staggerDelay).coerceAtLeast(0f))
-                    val rootBoost = if (idx == 0) 1.25f else 1.0f
-                    // In Consonance mode, give high-LCM dissonant tones subtle brilliance salience
+                    val rootBoost = if (idx == 0) 1.20f else 1.0f
+                    // In Consonance mode, give dissonant tritone/m2 tones subtle salience so blue accents pop
                     val consonanceAccent = if (scheme == ConoscopicColorScheme.CONSONANCE) {
-                        1f + 0.18f * ConoscopicOptics.consonanceNormalized(ConoscopicOptics.justIntonationLcm(semi))
+                        1f + 0.16f * consT
                     } else {
                         1f
                     }
@@ -1229,7 +1335,10 @@ internal object ConoscopicHarmonicMapper {
                         scheme = scheme,
                         semitonesFromTonic = semi,
                         scaleDegreeNum = deg,
-                        isChromatic = isChrom
+                        scaleDegreeLabel = degLbl,
+                        isChromatic = isChrom,
+                        consonanceNormalizedOverride = consT,
+                        consonanceLcmOverride = consLcm
                     )
                 }
             }
@@ -1241,7 +1350,9 @@ internal object ConoscopicHarmonicMapper {
             val melodyEnv = 0.65f + 0.70f * exp(-4.0f * progress)
             val semi = if (useRelativeIonianContext) melody.semitonesFromMajor else melody.semitonesFromKey
             val deg = if (useRelativeIonianContext) melody.majorScaleDegreeNum else melody.scaleDegreeNum
+            val degLbl = if (useRelativeIonianContext) melody.majorScaleDegreeLabel else melody.scaleDegreeLabel
             val isChrom = if (useRelativeIonianContext) melody.isChromaticInMajor else melody.isChromatic
+            val (consT, consLcm) = effectiveConsonanceForPitch(melody.midiNote, semi, allSoundingMidis)
             rawLines += ConoscopicOptics.makeSpectralLine(
                 midiNote = melody.midiNote + globalTranspose,
                 weight = melodyGain * 1.15f * melodyEnv,
@@ -1250,7 +1361,10 @@ internal object ConoscopicHarmonicMapper {
                 scheme = scheme,
                 semitonesFromTonic = semi,
                 scaleDegreeNum = deg,
-                isChromatic = isChrom
+                scaleDegreeLabel = degLbl,
+                isChromatic = isChrom,
+                consonanceNormalizedOverride = consT,
+                consonanceLcmOverride = consLcm
             )
         }
 
@@ -1269,7 +1383,8 @@ internal object ConoscopicHarmonicMapper {
                 merged[existingIdx] = prev.copy(
                     weight = prev.weight + candidate.weight,
                     isMelody = prev.isMelody || candidate.isMelody,
-                    consonanceLcm = prev.consonanceLcm ?: candidate.consonanceLcm
+                    scaleDegreeLabel = prev.scaleDegreeLabel.ifEmpty { candidate.scaleDegreeLabel },
+                    consonanceLcm = listOfNotNull(prev.consonanceLcm, candidate.consonanceLcm).maxOrNull()
                 )
             } else if (merged.size < CONOSCOPIC_MAX_SPECTRAL_LINES) {
                 merged += candidate
@@ -1315,6 +1430,7 @@ internal class ConoscopicStateSmoother {
     private var thicknessScale = 1f
     private var thicknessVel = 0f
 
+    private var bandSharpness = CONOSCOPIC_CRISP_BAND_SHARPNESS
     private var overallIntensity = 1f
 
     fun isSettling(target: ConoscopicOpticalState): Boolean {
@@ -1332,6 +1448,7 @@ internal class ConoscopicStateSmoother {
             abs(opticalActivityVel) > 0.01f ||
             abs(thicknessScale - target.thicknessScale) > 0.004f ||
             abs(thicknessVel) > 0.01f ||
+            abs(bandSharpness - target.bandSharpness) > 0.01f ||
             abs(overallIntensity - target.overallIntensity) > 0.005f
     }
 
@@ -1372,6 +1489,7 @@ internal class ConoscopicStateSmoother {
             dispersion = target.dispersion
             thicknessScale = target.thicknessScale
             thicknessVel = 0f
+            bandSharpness = target.bandSharpness
             overallIntensity = target.overallIntensity
             return target
         }
@@ -1422,6 +1540,7 @@ internal class ConoscopicStateSmoother {
         compensatorNm += (target.compensatorNm - compensatorNm) * fastAlpha
         analyzerAngleRad += shortestAngleDelta(analyzerAngleRad, target.analyzerAngleRad) * fastAlpha
         dispersion += (target.dispersion - dispersion) * fastAlpha
+        bandSharpness += (target.bandSharpness - bandSharpness) * fastAlpha
         overallIntensity += (target.overallIntensity - overallIntensity) * fastAlpha
 
         return currentCopy(target)
@@ -1439,6 +1558,7 @@ internal class ConoscopicStateSmoother {
         opticalActivityRad = opticalActivityRad,
         dispersion = dispersion,
         thicknessScale = thicknessScale,
+        bandSharpness = bandSharpness,
         overallIntensity = overallIntensity
     )
 

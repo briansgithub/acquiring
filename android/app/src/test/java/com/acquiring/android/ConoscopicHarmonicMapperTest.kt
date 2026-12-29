@@ -402,14 +402,16 @@ class ConoscopicHarmonicMapperTest {
             base.hudLines.mapNotNull { it.consonanceLcm }.sorted(),
             transposed.hudLines.mapNotNull { it.consonanceLcm }.sorted()
         )
-        // Lock in Major turns C-E-G into I (LCMs 1, 6, 20 -> peak 20) vs III in A minor (C=30, E=6, G=45 -> peak 45)
+        // Lock in Major turns C-E-G into I (tonic LCMs 1, 20, 6; worst pairwise E-G m3 = 30 -> peak 30)
+        // vs III in A minor (C=30, E=6, G=45 relative to A -> peak 45)
         assertEquals(45, base.peakConsonanceLcm)
-        assertEquals(20, majorLocked.peakConsonanceLcm)
+        assertEquals(30, majorLocked.peakConsonanceLcm)
 
-        // Michel-Levy feeds 8 broadband continuum lines to the shader while keeping actual musical pitches on hudLines
+        // Michel-Levy feeds 8 broadband continuum lines in pure additive Blend mode while keeping musical pitches on hudLines
         val mlPrefs = ConoscopicVisualPreferences(
             colorScheme = ConoscopicColorScheme.MICHEL_LEVY,
-            includeMelody = false
+            includeMelody = false,
+            crispDiscreteBands = true
         )
         val mlFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
             data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
@@ -417,6 +419,91 @@ class ConoscopicHarmonicMapperTest {
         )
         assertEquals(8, mlFrame.opticalState.lines.size)
         assertEquals(3, mlFrame.hudLines.size)
+        assertEquals(CONOSCOPIC_BLEND_BAND_SHARPNESS, mlFrame.opticalState.bandSharpness, 1e-4f)
+        assertTrue(mlFrame.opticalState.lines.all { it.phaseOffsetRad == 0f })
+    }
+
+    @Test
+    fun pairwiseConsonanceTurnsV7TritoneColdBlueWhileTonicTriadStaysWarm() {
+        val section = sectionInKey(
+            "C", "major",
+            listOf(
+                chordJson(root = 1, beat = 1.0, type = 5), // I: C-E-G
+                chordJson(root = 5, beat = 5.0, type = 7)  // V7: G-B-D-F (contains B-F tritone = 1440!)
+            )
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val prefs = ConoscopicVisualPreferences(
+            colorScheme = ConoscopicColorScheme.CONSONANCE,
+            includeMelody = false
+        )
+
+        val tonic = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val dominant = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+
+        // Tonic triad I stays warm across all tones (peak LCM = 30 from E-G minor 3rd)
+        assertEquals(30, tonic.peakConsonanceLcm)
+        assertTrue(
+            "All tones in tonic triad I should glow warm (r > b)",
+            tonic.hudLines.all { it.linearR > it.linearB }
+        )
+
+        // Dominant V7 exposes the B-F tritone (LCM 1440) and pulls both F and B sharply into cold blue
+        assertEquals(1440, dominant.peakConsonanceLcm)
+        val fLine = dominant.hudLines.first { it.pitchLabel == "F" }
+        val bLine = dominant.hudLines.first { it.pitchLabel == "B" }
+        val gLine = dominant.hudLines.first { it.pitchLabel == "G" }
+        assertEquals(1440, fLine.consonanceLcm)
+        assertEquals(1440, bLine.consonanceLcm)
+        assertTrue("F participating in V7 tritone should turn blue (b > r)", fLine.linearB > fLine.linearR)
+        assertTrue("B participating in V7 tritone should turn deep blue (b > r && b > g)", bLine.linearB > bLine.linearR && bLine.linearB > bLine.linearG)
+        assertTrue("G (5̂ root of V7) should remain warmer than the tritone pair", gLine.linearR > gLine.linearB)
+    }
+
+    @Test
+    fun crispDiscreteBandsStaggersPhaseOffsetsAndAssignsScaleDegreeLabels() {
+        val section = sectionInKey(
+            "C", "major",
+            listOf(chordJson(root = 5, beat = 1.0, type = 7)) // V7: G-B-D-F (5̂, 7̂, 2̂, 4̂)
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+
+        val crispFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f,
+            preferences = ConoscopicVisualPreferences(
+                colorScheme = ConoscopicColorScheme.SACRED_DEGREE,
+                includeMelody = false,
+                crispDiscreteBands = true
+            )
+        )
+        val blendFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f,
+            preferences = ConoscopicVisualPreferences(
+                colorScheme = ConoscopicColorScheme.SACRED_DEGREE,
+                includeMelody = false,
+                crispDiscreteBands = false
+            )
+        )
+
+        assertEquals(CONOSCOPIC_CRISP_BAND_SHARPNESS, crispFrame.opticalState.bandSharpness, 1e-4f)
+        assertEquals(4, crispFrame.opticalState.lines.size)
+        val expectedStep = (kotlin.math.PI / 4.0).toFloat()
+        crispFrame.opticalState.lines.forEachIndexed { idx, line ->
+            assertEquals(idx * expectedStep, line.phaseOffsetRad, 1e-4f)
+            assertTrue("Expected non-empty scale degree badge on ${line.pitchLabel}", line.scaleDegreeLabel.isNotEmpty())
+        }
+        assertEquals(setOf("5̂", "7̂", "2̂", "4̂"), crispFrame.hudLines.map { it.scaleDegreeLabel }.toSet())
+
+        assertEquals(CONOSCOPIC_BLEND_BAND_SHARPNESS, blendFrame.opticalState.bandSharpness, 1e-4f)
+        assertTrue(blendFrame.opticalState.lines.all { it.phaseOffsetRad == 0f })
     }
 
     @Test

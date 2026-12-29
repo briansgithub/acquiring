@@ -38,8 +38,12 @@ internal const val CONOSCOPIC_REGISTER_MAX_MIDI = 84f
 internal const val CONOSCOPIC_REGISTER_MIN_THZ = 420.0f
 internal const val CONOSCOPIC_REGISTER_MAX_THZ = 720.0f
 
+/** High-finesse ribbon sharpness for discrete scale-degree color separation vs 1.0 classical blend. */
+internal const val CONOSCOPIC_CRISP_BAND_SHARPNESS = 2.8f
+internal const val CONOSCOPIC_BLEND_BAND_SHARPNESS = 1.0f
+
 /**
- * Just Intonation consonance LCM(numerator, denominator) indexed by semitones above tonic (0..11):
+ * Just Intonation consonance LCM(numerator, denominator) indexed by semitones above reference (0..11):
  * 0: Unison (1/1 -> 1), 1: m2 (16/15 -> 240), 2: M2 (9/8 -> 72), 3: m3 (6/5 -> 30),
  * 4: M3 (5/4 -> 20), 5: P4 (4/3 -> 12), 6: Tritone (45/32 -> 1440), 7: P5 (3/2 -> 6),
  * 8: m6 (8/5 -> 40), 9: M6 (5/3 -> 15), 10: m7 (9/5 -> 45), 11: M7 (15/8 -> 120).
@@ -74,8 +78,8 @@ internal enum class ConoscopicColorScheme(
     ),
     CONSONANCE(
         label = "Consonance",
-        description = "Just Intonation LCM (1 cool → 1440 hot)",
-        previewSwatches = listOf(0xFFECFCFFL, 0xFF2CA8FFL, 0xFF47EB74L, 0xFFFF9E1BL, 0xFFFF008EL)
+        description = "Just Intonation LCM (1 warm → 1440 blue)",
+        previewSwatches = listOf(0xFFFF3D14L, 0xFFFFBD1FL, 0xFF7AE698L, 0xFF1A94FFL, 0xFF2434FFL)
     ),
     MICHEL_LEVY(
         label = "Michel-Lévy",
@@ -102,6 +106,7 @@ internal enum class ConoscopicColorScheme(
 internal data class ConoscopicSpectralLine(
     val midiNote: Int,
     val pitchLabel: String,
+    val scaleDegreeLabel: String = "",
     val opticalFrequencyTHz: Float,
     val wavelengthNm: Float,
     val weight: Float,
@@ -109,7 +114,9 @@ internal data class ConoscopicSpectralLine(
     val linearG: Float,
     val linearB: Float,
     val isMelody: Boolean = false,
-    val consonanceLcm: Int? = null
+    val consonanceLcm: Int? = null,
+    /** Melatope-safe phase stagger in radians so discrete playing scale degrees separate cleanly. */
+    val phaseOffsetRad: Float = 0f
 )
 
 internal data class ConoscopicOpticalState(
@@ -132,6 +139,11 @@ internal data class ConoscopicOpticalState(
     val dispersion: Float = 0.14f,
     /** Live radial breathing scale on crystal thickness `d` (expands/contracts isochromes). */
     val thicknessScale: Float = 1f,
+    /**
+     * Band sharpness exponent: `1.0` = classical additive mixing (used for Blend & Michel-Levy),
+     * `2.8` = sharpened, non-washing discrete scale-degree interference ribbons (Crisp mode).
+     */
+    val bandSharpness: Float = CONOSCOPIC_CRISP_BAND_SHARPNESS,
     val overallIntensity: Float = 1f,
     val lines: List<ConoscopicSpectralLine> = emptyList()
 )
@@ -152,17 +164,18 @@ internal object ConoscopicOptics {
         0.92f, 1.05f, 1.08f, 1.04f, 1.00f, 0.96f, 0.92f, 0.88f
     )
 
-    // Perceptual cool-consonant (t=0, LCM=1) -> hot-dissonant (t=1, LCM=1440) sRGB stops
+    // Warm-consonant (t=0, LCM=1) -> Cool/Blue-dissonant (t=1, LCM=1440) sRGB stops
     private val CONSONANCE_STOPS = arrayOf(
-        0.000f to floatArrayOf(0.925f, 0.988f, 1.000f), // Unison (1): Ice-White / Pearl Cyan
-        0.246f to floatArrayOf(0.173f, 0.659f, 1.000f), // P5 (6): Glacial Sapphire
-        0.342f to floatArrayOf(0.098f, 0.875f, 0.816f), // P4 (12): Cerulean-Teal
-        0.412f to floatArrayOf(0.278f, 0.922f, 0.455f), // M3 (20): Luminous Emerald
-        0.507f to floatArrayOf(0.847f, 0.878f, 0.196f), // m6 (40): Warm Chartreuse-Gold
-        0.588f to floatArrayOf(1.000f, 0.620f, 0.106f), // M2 (72): Glowing Marigold
-        0.658f to floatArrayOf(1.000f, 0.365f, 0.094f), // M7 (120): Fiery Tangerine
-        0.754f to floatArrayOf(1.000f, 0.110f, 0.235f), // m2 (240): Incandescent Scarlet
-        1.000f to floatArrayOf(1.000f, 0.000f, 0.557f)  // Tritone (1440): Electric Crimson-Magenta
+        0.000f to floatArrayOf(1.000f, 0.239f, 0.078f), // Unison (1): Warm Ember Red-Orange (#FF3D14)
+        0.246f to floatArrayOf(1.000f, 0.533f, 0.078f), // P5 (6): Molten Sunset Orange (#FF8814)
+        0.342f to floatArrayOf(1.000f, 0.741f, 0.122f), // P4 (12): Warm Honey Gold (#FFBD1F)
+        0.412f to floatArrayOf(0.949f, 0.925f, 0.345f), // M3 (20): Warm Champagne-Yellow (#F2EC58)
+        0.468f to floatArrayOf(0.478f, 0.902f, 0.596f), // m3 (30): Soft Mint-Seafoam (#7AE698)
+        0.523f to floatArrayOf(0.125f, 0.800f, 0.910f), // m7 (45): Glacial Cyan (#20CCE8)
+        0.588f to floatArrayOf(0.102f, 0.580f, 1.000f), // M2 (72): Crisp Sky Blue (#1A94FF)
+        0.658f to floatArrayOf(0.114f, 0.361f, 1.000f), // M7 (120): Vivid Cobalt Blue (#1D5CFF)
+        0.754f to floatArrayOf(0.141f, 0.204f, 1.000f), // m2 (240): Deep Electric Royal Blue (#2434FF)
+        1.000f to floatArrayOf(0.188f, 0.094f, 1.000f)  // Tritone (1440): Frigid Sapphire-Indigo Blue (#3018FF)
     )
 
     // OLED biophotonic jewel stops across normalized optical frequency [0, 1]
@@ -177,25 +190,14 @@ internal object ConoscopicOptics {
     fun midiToAcousticFrequencyHz(midiNote: Double): Double =
         440.0 * 2.0.pow((midiNote - 69.0) / 12.0)
 
-    /** Returns the Just Intonation LCM(numerator, denominator) for [semitonesFromTonic] mod 12. */
-    fun justIntonationLcm(semitonesFromTonic: Int): Int =
-        JUST_INTONATION_LCM_BY_SEMITONE[Math.floorMod(semitonesFromTonic, 12)]
+    /** Returns the Just Intonation LCM(numerator, denominator) for [semitones] mod 12. */
+    fun justIntonationLcm(semitones: Int): Int =
+        JUST_INTONATION_LCM_BY_SEMITONE[Math.floorMod(semitones, 12)]
 
     /** Normalized logarithmic Tenney consonance distance `ln(LCM) / ln(1440)` in `[0, 1]`. */
     fun consonanceNormalized(lcm: Int): Float =
         (ln(lcm.coerceAtLeast(1).toDouble()) / LN_MAX_LCM).toFloat().coerceIn(0f, 1f)
 
-    /**
-     * Maps a MIDI pitch to an optical frequency in THz.
-     *
-     * - [ConoscopicFrequencyMode.OCTAVE_FOLDED]: transposes the acoustic frequency by an exact
-     *   power of two (`2^k`) into `[395, 790) THz` (`~759..380 nm`), so `A4 = 440 Hz` maps to
-     *   `440 * 2^40 = 483.785 THz` (`619.7 nm`) and exact harmonic intervals preserve their
-     *   frequency ratios inside the visible octave.
-     * - [ConoscopicFrequencyMode.REGISTER_MAPPED]: maps MIDI `36..84` (`C2..C6`) log-uniformly
-     *   across `420..720 THz` so bass notes carry red long-wavelength fringes and treble notes
-     *   carry blue-violet short-wavelength fringes.
-     */
     fun midiToOpticalFrequencyTHz(
         midiNote: Int,
         mode: ConoscopicFrequencyMode
@@ -227,11 +229,6 @@ internal object ConoscopicOptics {
     fun pitchClassLabel(midiNote: Int): String =
         PITCH_CLASS_NAMES[Math.floorMod(midiNote, 12)]
 
-    /**
-     * Converts a monochromatic optical wavelength in nm to a perceptually luminance-balanced
-     * linear sRGB color using the Wyman-Sloan-Shirley (2013) analytic fit to the CIE 1931 2-deg
-     * color matching functions.
-     */
     fun wavelengthNmToLinearRgb(wavelengthNm: Float): LinearRgb {
         val wl = wavelengthNm.coerceIn(380f, 760f).toDouble()
         val x1 = (wl - 442.0) * if (wl < 442.0) 0.0624 else 0.0374
@@ -251,7 +248,6 @@ internal object ConoscopicOptics {
         val cieZ = 1.217 * exp(-0.5 * z1 * z1) +
             0.681 * exp(-0.5 * z2 * z2)
 
-        // CIE XYZ -> linear sRGB (D65)
         var r = 3.2406 * cieX - 1.5372 * cieY - 0.4986 * cieZ
         var g = -0.9689 * cieX + 1.8758 * cieY + 0.0415 * cieZ
         var b = 0.0557 * cieX - 0.2040 * cieY + 1.0570 * cieZ
@@ -268,14 +264,18 @@ internal object ConoscopicOptics {
     }
 
     /**
-     * Maps a tonic-relative semitone offset (`0..11`) to a luminance-balanced linear sRGB color
-     * along the logarithmic Just Intonation LCM consonance ramp (`1` ice-white -> `1440` crimson-magenta).
+     * Maps a normalized consonance value `t in [0, 1]` (`0` = warm Unison -> `1` = frigid blue Tritone)
+     * to a luminance-balanced linear sRGB color.
      */
-    fun consonanceColorForSemitones(semitonesFromTonic: Int): LinearRgb {
-        val lcm = justIntonationLcm(semitonesFromTonic)
-        val t = consonanceNormalized(lcm)
-        return sampleSrgbRampToLinear(CONSONANCE_STOPS, t)
-    }
+    fun consonanceColorForNormalized(t: Float): LinearRgb =
+        sampleSrgbRampToLinear(CONSONANCE_STOPS, t)
+
+    /**
+     * Maps a single tonic-relative semitone offset (`0..11`) to a luminance-balanced linear sRGB
+     * color along the warm-consonant -> blue-dissonant Just Intonation LCM ramp.
+     */
+    fun consonanceColorForSemitones(semitonesFromTonic: Int): LinearRgb =
+        consonanceColorForNormalized(consonanceNormalized(justIntonationLcm(semitonesFromTonic)))
 
     fun colorForSpectralLine(
         freqTHz: Float,
@@ -283,12 +283,17 @@ internal object ConoscopicOptics {
         semitonesFromTonic: Int,
         scaleDegreeNum: Int,
         isChromatic: Boolean,
-        scheme: ConoscopicColorScheme
+        scheme: ConoscopicColorScheme,
+        consonanceNormalizedOverride: Float? = null
     ): LinearRgb = when (scheme) {
         ConoscopicColorScheme.SPECTRUM,
         ConoscopicColorScheme.MICHEL_LEVY -> wavelengthNmToLinearRgb(wavelengthNm)
 
-        ConoscopicColorScheme.CONSONANCE -> consonanceColorForSemitones(semitonesFromTonic)
+        ConoscopicColorScheme.CONSONANCE -> {
+            val t = consonanceNormalizedOverride
+                ?: consonanceNormalized(justIntonationLcm(semitonesFromTonic))
+            consonanceColorForNormalized(t)
+        }
 
         ConoscopicColorScheme.SACRED_DEGREE -> sacredDegreeLinearRgb(scaleDegreeNum, isChromatic)
 
@@ -299,7 +304,6 @@ internal object ConoscopicOptics {
         }
 
         ConoscopicColorScheme.SODIUM -> {
-            // Classic 589 nm sodium-D warm amber-gold; subtle tonal warmth shift across frequency
             val t = ((freqTHz - CONOSCOPIC_OCTAVE_MIN_THZ) /
                 (CONOSCOPIC_OCTAVE_MAX_THZ - CONOSCOPIC_OCTAVE_MIN_THZ)).coerceIn(0f, 1f)
             balanceLinearRgb(
@@ -312,8 +316,7 @@ internal object ConoscopicOptics {
 
     /**
      * Builds an 8-band broadband D65 white-light continuum (`435..666 nm`) dynamically sculpted by
-     * the sounding musical optical frequencies in [anchorLines], producing authentic Michel-Levy
-     * mineral interference rainbows that shift in warmth and brilliance with the playing harmony.
+     * the sounding musical optical frequencies in [anchorLines].
      */
     fun buildMichelLevyContinuum(anchorLines: List<ConoscopicSpectralLine>): List<ConoscopicSpectralLine> {
         if (anchorLines.isEmpty()) return emptyList()
@@ -358,7 +361,10 @@ internal object ConoscopicOptics {
         scheme: ConoscopicColorScheme = ConoscopicColorScheme.SPECTRUM,
         semitonesFromTonic: Int = 0,
         scaleDegreeNum: Int = 1,
-        isChromatic: Boolean = false
+        scaleDegreeLabel: String = "",
+        isChromatic: Boolean = false,
+        consonanceNormalizedOverride: Float? = null,
+        consonanceLcmOverride: Int? = null
     ): ConoscopicSpectralLine {
         val freq = midiToOpticalFrequencyTHz(midiNote, mode)
         val wl = opticalFrequencyToWavelengthNm(freq)
@@ -368,16 +374,18 @@ internal object ConoscopicOptics {
             semitonesFromTonic = semitonesFromTonic,
             scaleDegreeNum = scaleDegreeNum,
             isChromatic = isChromatic,
-            scheme = scheme
+            scheme = scheme,
+            consonanceNormalizedOverride = consonanceNormalizedOverride
         )
         val lcm = if (scheme == ConoscopicColorScheme.CONSONANCE) {
-            justIntonationLcm(semitonesFromTonic)
+            consonanceLcmOverride ?: justIntonationLcm(semitonesFromTonic)
         } else {
             null
         }
         return ConoscopicSpectralLine(
             midiNote = midiNote,
             pitchLabel = pitchClassLabel(midiNote),
+            scaleDegreeLabel = scaleDegreeLabel,
             opticalFrequencyTHz = freq,
             wavelengthNm = wl,
             weight = weight,
@@ -395,12 +403,16 @@ internal object ConoscopicOptics {
         var r = primary.red.toDouble().pow(2.2)
         var g = primary.green.toDouble().pow(2.2)
         var b = primary.blue.toDouble().pow(2.2)
+        // Subtle cobalt lift on degree 5 so 5 (Blue-Indigo) stands apart sharply from 6 (Violet) on OLED
+        if (deg == 5) {
+            g += 0.08
+            r *= 0.65
+        }
         if (isChromatic) {
-            // Subtle pearlescent blend with next scale degree to distinguish altered tones
             val next = auralScaleDegreeColor((deg % 7) + 1) ?: primary
-            r = r * 0.68 + next.red.toDouble().pow(2.2) * 0.24 + 0.08
-            g = g * 0.68 + next.green.toDouble().pow(2.2) * 0.24 + 0.08
-            b = b * 0.68 + next.blue.toDouble().pow(2.2) * 0.24 + 0.08
+            r = r * 0.70 + next.red.toDouble().pow(2.2) * 0.24 + 0.06
+            g = g * 0.70 + next.green.toDouble().pow(2.2) * 0.24 + 0.06
+            b = b * 0.70 + next.blue.toDouble().pow(2.2) * 0.24 + 0.06
         }
         return balanceLinearRgb(r, g, b)
     }
@@ -445,14 +457,6 @@ internal object ConoscopicOptics {
         )
     }
 
-    /**
-     * Evaluates optical path retardation (nm) and lab-frame slow-axis azimuth (rad) at normalized
-     * pupil coordinates `(u, v)` (`u^2 + v^2 <= 1`) using Abbe-sine + Snell refraction, Bertin's
-     * biaxial relation, and the Biot-Fresnel construction.
-     *
-     * Writes `[retardationNm, slowAzimuthRad, axialCosine]` (if `outPair.size >= 3`, otherwise
-     * `[retardationNm, slowAzimuthRad]`) into [outPair] to allow zero-allocation inner loops.
-     */
     fun evaluateCrystalRay(
         u: Float,
         v: Float,
@@ -470,14 +474,12 @@ internal object ConoscopicOptics {
         val syLab = v * k
         val szLab = sqrt(max(1f - sxLab * sxLab - syLab * syLab, 1e-4f))
 
-        // 1. Undo stage rotation R_z(-stageAngle)
         val cosSt = cos(stageAngleRad)
         val sinSt = sin(stageAngleRad)
         val s1x = sxLab * cosSt + syLab * sinSt
         val s1y = -sxLab * sinSt + syLab * cosSt
         val s1z = szLab
 
-        // 2. Apply crystal cut tilt: R_z(phi) * R_y(-theta) * R_z(-phi) * s1
         val cosPhi = cos(cutAzimuthRad)
         val sinPhi = sin(cutAzimuthRad)
         val cosTilt = cos(cutTiltRad)
@@ -495,7 +497,6 @@ internal object ConoscopicOptics {
         val sy = tx1 * sinPhi + ty1 * cosPhi
         val sz = tz1
 
-        // 3. Optic axes in crystal XZ plane: a1 = (+sinV, 0, cosV), a2 = (-sinV, 0, cosV)
         val sinV = sin(opticHalfAngleRad)
         val cosV = cos(opticHalfAngleRad)
 
@@ -507,7 +508,6 @@ internal object ConoscopicOptics {
         val gammaNm = opticSign * CONOSCOPIC_THICKNESS_NM * thicknessScale *
             birefringence * sin1 * sin2 / szLab
 
-        // 4. Biot-Fresnel slow vibration vector in crystal frame
         val p1x = sinV - sx * dot1
         val p1y = -sy * dot1
         val p1z = cosV - sz * dot1
@@ -561,7 +561,6 @@ internal object ConoscopicOptics {
             }
         }
 
-        // 5. Transform slow vector back to lab frame: R_z(stage) * R_cut_inv * slowXtal
         val rx0 = slowX * cosPhi + slowY * sinPhi
         val ry0 = -slowX * sinPhi + slowY * cosPhi
         val rz0 = slowZ
@@ -585,8 +584,8 @@ internal object ConoscopicOptics {
     /**
      * Exact unitary 2x2 SU(2) Jones transmission intensity `T in [0, 1]` through:
      * Polarizer (`polarizerAngleRad`) -> Gyrotropic Birefringent Crystal (`slowAzimuthRad`,
-     * `gammaNm`, optional `opticalActivityRad`) -> Optional 45-degree Compensator
-     * (`compensatorNm`) -> Analyzer (`analyzerAngleRad`).
+     * `gammaNm`, optional `opticalActivityRad`, optional melatope-masked `phaseOffsetRad`) ->
+     * Optional 45-degree Compensator (`compensatorNm`) -> Analyzer (`analyzerAngleRad`).
      */
     fun jonesTransmission(
         slowAzimuthRad: Float,
@@ -595,9 +594,10 @@ internal object ConoscopicOptics {
         freqTHz: Float,
         polarizerAngleRad: Float,
         analyzerAngleRad: Float,
-        opticalActivityRad: Float = 0f
+        opticalActivityRad: Float = 0f,
+        phaseOffsetRad: Float = 0f
     ): Float {
-        val delta = phaseRetardationRad(gammaNm, freqTHz)
+        val delta = phaseRetardationRad(gammaNm, freqTHz) + phaseOffsetRad
         val freqRatio = freqTHz / CONOSCOPIC_REF_FREQ_THZ
         val twoRho = 2f * opticalActivityRad * freqRatio * freqRatio
 
@@ -656,7 +656,7 @@ internal object ConoscopicOptics {
         return (outRe * outRe + outIm * outIm).coerceIn(0f, 1f)
     }
 
-    /** Evaluates full tone-mapped sRGB ARGB pixel for software rendering and JVM verification. */
+    /** Evaluates full tone-mapped sRGB ARGB pixel matching the AGSL shader 1:1. */
     fun evaluatePixelArgb(
         u: Float,
         v: Float,
@@ -685,12 +685,22 @@ internal object ConoscopicOptics {
         val slowAzimuth = scratchRay[1]
         val axialFactor = if (scratchRay.size >= 3) scratchRay[2] else 1f
         val effectiveRho = state.opticalActivityRad * axialFactor
+        val melatopeMask = smoothstep(0f, 220f, abs(baseGammaNm))
+        val sharpness = state.bandSharpness.coerceIn(1f, 4f)
+        val sepMix = ((sharpness - 1f) / 1.8f).coerceIn(0f, 1f)
 
-        var accR = 0f
-        var accG = 0f
-        var accB = 0f
+        var accAddR = 0f
+        var accAddG = 0f
+        var accAddB = 0f
+        var accDomR = 0f
+        var accDomG = 0f
+        var accDomB = 0f
+        var sumDomWeight = 0f
+        var maxIntensity = 0f
+
         val lines = state.lines
         val lineCount = minOf(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
+        val countF = lineCount.coerceAtLeast(1).toFloat()
         for (i in 0 until lineCount) {
             val line = lines[i]
             if (line.weight <= 0f) continue
@@ -703,19 +713,42 @@ internal object ConoscopicOptics {
                 freqTHz = line.opticalFrequencyTHz,
                 polarizerAngleRad = state.polarizerAngleRad,
                 analyzerAngleRad = state.analyzerAngleRad,
-                opticalActivityRad = effectiveRho
+                opticalActivityRad = effectiveRho,
+                phaseOffsetRad = line.phaseOffsetRad * melatopeMask
             )
             val contrib = t * line.weight
-            accR += line.linearR * contrib
-            accG += line.linearG * contrib
-            accB += line.linearB * contrib
+            accAddR += line.linearR * contrib
+            accAddG += line.linearG * contrib
+            accAddB += line.linearB * contrib
+
+            val tSharp = max(t, 1e-5f).pow(sharpness)
+            val dw = tSharp * line.weight
+            accDomR += line.linearR * dw
+            accDomG += line.linearG * dw
+            accDomB += line.linearB * dw
+            sumDomWeight += dw
+            val peakBoost = tSharp * sqrt(line.weight * countF)
+            if (peakBoost > maxIntensity) maxIntensity = peakBoost
         }
 
+        val crispScale = if (sumDomWeight > 1e-5f) {
+            (maxIntensity * 1.18f).coerceIn(0f, 1.75f) / sumDomWeight
+        } else {
+            0f
+        }
+        val crispR = accDomR * crispScale * 1.38f
+        val crispG = accDomG * crispScale * 1.38f
+        val crispB = accDomB * crispScale * 1.38f
+
+        val blendedR = accAddR * 1.95f * (1f - sepMix) + crispR * sepMix
+        val blendedG = accAddG * 1.95f * (1f - sepMix) + crispG * sepMix
+        val blendedB = accAddB * 1.95f * (1f - sepMix) + crispB * sepMix
+
         val vignette = 1f - 0.12f * r2
-        val gain = 1.95f * state.overallIntensity * vignette
-        var outR = toneMapAndGamma(accR * gain)
-        var outG = toneMapAndGamma(accG * gain)
-        var outB = toneMapAndGamma(accB * gain)
+        val env = state.overallIntensity * vignette
+        var outR = toneMapAndGamma(blendedR * env)
+        var outG = toneMapAndGamma(blendedG * env)
+        var outB = toneMapAndGamma(blendedB * env)
 
         if (showCrosshairs) {
             val axisDist = minOf(abs(u), abs(v))

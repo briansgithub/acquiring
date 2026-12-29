@@ -369,6 +369,9 @@ internal fun PlaybackTab(
     var conoscopicShowHud by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(true)
     }
+    var conoscopicCrispDiscreteBands by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
     val conoscopicPreferences = ConoscopicVisualPreferences(
         frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
             ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
@@ -380,7 +383,8 @@ internal fun PlaybackTab(
         includeMelody = conoscopicIncludeMelody,
         splitChordAndMelody = conoscopicSplitChordAndMelody,
         showCrosshairs = conoscopicShowCrosshairs,
-        showHud = conoscopicShowHud
+        showHud = conoscopicShowHud,
+        crispDiscreteBands = conoscopicCrispDiscreteBands
     )
     val conoscopicSectionData = remember(section, melody, songIonianKey, isConoscopicPage) {
         if (isConoscopicPage) {
@@ -1463,6 +1467,7 @@ internal fun PlaybackTab(
                     conoscopicSplitChordAndMelody = next.splitChordAndMelody
                     conoscopicShowCrosshairs = next.showCrosshairs
                     conoscopicShowHud = next.showHud
+                    conoscopicCrispDiscreteBands = next.crispDiscreteBands
                 },
                 onScrub = ::scrubTo,
                 onScrubFinished = ::finishScrubbing,

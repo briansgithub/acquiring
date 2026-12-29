@@ -75,6 +75,7 @@ internal const val CONOSCOPIC_CHORD_APERTURE_TEST_TAG = "ConoscopicChordAperture
 internal const val CONOSCOPIC_HUD_TEST_TAG = "ConoscopicHud"
 internal const val CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG = "ConoscopicSplitToggle"
 internal const val CONOSCOPIC_COLOR_SCHEME_TEST_TAG = "ConoscopicColorScheme"
+internal const val CONOSCOPIC_BANDS_MODE_TEST_TAG = "ConoscopicBandsMode"
 internal const val CONOSCOPIC_FREQ_MODE_TEST_TAG = "ConoscopicFrequencyMode"
 internal const val CONOSCOPIC_COMPENSATOR_TEST_TAG = "ConoscopicCompensator"
 internal const val CONOSCOPIC_POLARS_TEST_TAG = "ConoscopicPolars"
@@ -359,6 +360,28 @@ internal fun ConoscopicPlaybackPage(
                     }
                 }
             }
+            val isMichelLevy = preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY
+            val effectiveCrisp = preferences.crispDiscreteBands && !isMichelLevy
+            ConoscopicControlChip(
+                label = if (effectiveCrisp) "Bands: Crisp" else "Bands: Blend",
+                active = effectiveCrisp,
+                enabled = !isMichelLevy,
+                contentDesc = "Discrete scale-degree band separation",
+                stateDesc = when {
+                    isMichelLevy -> "Blend (Michel-Lévy broadband)"
+                    effectiveCrisp -> "Crisp"
+                    else -> "Blend"
+                },
+                testTag = CONOSCOPIC_BANDS_MODE_TEST_TAG,
+                onClick = {
+                    if (!isMichelLevy) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPreferencesChange(
+                            preferences.copy(crispDiscreteBands = !preferences.crispDiscreteBands)
+                        )
+                    }
+                }
+            )
             ConoscopicControlChip(
                 label = "ν: ${preferences.frequencyMode.label}",
                 active = preferences.frequencyMode == ConoscopicFrequencyMode.REGISTER_MAPPED,
@@ -556,15 +579,20 @@ private fun ConoscopicSplitPanel(
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (primaryLine != null) {
-                            val swatch = remember(primaryLine.linearR, primaryLine.linearG, primaryLine.linearB) {
+                        val swatchLines = if (isMelodyPanel) {
+                            listOfNotNull(primaryLine)
+                        } else {
+                            hudFrame.hudLines.take(5)
+                        }
+                        swatchLines.forEach { line ->
+                            val swatch = remember(line.linearR, line.linearG, line.linearB) {
                                 linearRgbToSwatchColor(
-                                    primaryLine.linearR,
-                                    primaryLine.linearG,
-                                    primaryLine.linearB
+                                    line.linearR,
+                                    line.linearG,
+                                    line.linearB
                                 )
                             }
                             Box(
@@ -722,6 +750,10 @@ private fun ConoscopicHarmonyHeaderStrip(
                         linearRgbToSwatchColor(line.linearR, line.linearG, line.linearB)
                     }
                     val chipText = buildString {
+                        if (line.scaleDegreeLabel.isNotEmpty()) {
+                            append(line.scaleDegreeLabel)
+                            append(" ")
+                        }
                         append(line.pitchLabel)
                         append(" ")
                         append(line.opticalFrequencyTHz.roundToInt())
@@ -746,9 +778,10 @@ private fun ConoscopicHarmonyHeaderStrip(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(9.dp)
                                     .clip(CircleShape)
                                     .background(swatch)
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                             )
                             Text(
                                 text = chipText,
@@ -848,18 +881,28 @@ private fun ConoscopicControlChip(
     contentDesc: String,
     stateDesc: String,
     testTag: String,
+    enabled: Boolean = true,
     swatchColors: List<Long>? = null,
     onClick: () -> Unit
 ) {
-    val bg = if (active) MaterialTheme.colorScheme.primaryContainer else CONOSCOPIC_CARD_BG
-    val fg = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.90f)
-    val borderColor = if (active) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-    } else {
-        CONOSCOPIC_CARD_BORDER
+    val bg = when {
+        !enabled -> CONOSCOPIC_CARD_BG.copy(alpha = 0.65f)
+        active -> MaterialTheme.colorScheme.primaryContainer
+        else -> CONOSCOPIC_CARD_BG
+    }
+    val fg = when {
+        !enabled -> CONOSCOPIC_MUTED_TEXT.copy(alpha = 0.70f)
+        active -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> Color.White.copy(alpha = 0.90f)
+    }
+    val borderColor = when {
+        !enabled -> CONOSCOPIC_CARD_BORDER.copy(alpha = 0.08f)
+        active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        else -> CONOSCOPIC_CARD_BORDER
     }
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(10.dp),
         color = bg,
         contentColor = fg,

@@ -189,9 +189,20 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag("ConoscopicColorScheme-CONSONANCE").performClick()
         compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
 
+        // Toggle discrete band separation Crisp <-> Blend
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
+        compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
+        compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
+
+        // Michel-Levy automatically forces classical additive Blend mode
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithTag("ConoscopicColorScheme-MICHEL_LEVY").performClick()
         compose.onNodeWithText("Color: Michel-Lévy").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
 
         // Toggle Split mode -> shows independent Melody and Chord apertures
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
