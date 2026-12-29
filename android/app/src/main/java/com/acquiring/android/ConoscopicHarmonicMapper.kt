@@ -1,5 +1,6 @@
 package com.acquiring.android
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +26,7 @@ internal enum class ConoscopicLayerTarget {
  * instantaneous mode (`nativeGeometry`) and once for the song's relative major (`majorLockedGeometry`)
  * so toggling Lock in Major updates 100% of optical variables alongside colors.
  */
+@Immutable
 internal data class ConoscopicModalGeometry(
     val rootScaleDegree: Int,
     val signedFifths: Int,
@@ -42,6 +44,7 @@ internal data class ConoscopicModalGeometry(
     val dispersion: Float
 )
 
+@Immutable
 internal data class ConoscopicChordSnapshot(
     val startBeat: Double,
     val endBeat: Double,
@@ -95,6 +98,7 @@ internal data class ConoscopicChordSnapshot(
         if (useRelativeIonianContext) majorLockedGeometry else nativeGeometry
 }
 
+@Immutable
 internal data class ConoscopicMelodySnapshot(
     val startBeat: Double,
     val endBeat: Double,
@@ -121,6 +125,7 @@ internal data class ConoscopicMelodySnapshot(
     val prevEndBeat: Double?
 )
 
+@Immutable
 internal class ConoscopicSectionData(
     val chords: List<ConoscopicChordSnapshot>,
     val melodyNotes: List<ConoscopicMelodySnapshot>,
@@ -130,21 +135,63 @@ internal class ConoscopicSectionData(
 ) {
     fun keyAtBeat(beat: Double): KeyInfo = keys.keyAtBeat(beat)
     fun chordAtBeat(beat: Double): ConoscopicChordSnapshot? {
-        val idx = lastChordIndexAtOrBefore(beat)
-        for (i in idx downTo 0) {
-            val chord = chords[i]
-            if (beat < chord.endBeat) return chord
-        }
-        return null
+        val idx = chordIndexAtBeat(beat, -1)
+        return if (idx >= 0) chords[idx] else null
     }
 
     fun melodyAtBeat(beat: Double): ConoscopicMelodySnapshot? {
+        val idx = melodyIndexAtBeat(beat, -1)
+        return if (idx >= 0) melodyNotes[idx] else null
+    }
+
+    internal fun chordIndexAtBeat(beat: Double, hintIndex: Int): Int {
+        if (hintIndex in chords.indices) {
+            val h = chords[hintIndex]
+            if (h.startBeat <= beat && beat < h.endBeat &&
+                (hintIndex == chords.lastIndex || chords[hintIndex + 1].startBeat > beat)
+            ) {
+                return hintIndex
+            }
+            val next = hintIndex + 1
+            if (next in chords.indices) {
+                val n = chords[next]
+                if (n.startBeat <= beat && beat < n.endBeat &&
+                    (next == chords.lastIndex || chords[next + 1].startBeat > beat)
+                ) {
+                    return next
+                }
+            }
+        }
+        val idx = lastChordIndexAtOrBefore(beat)
+        for (i in idx downTo 0) {
+            if (beat < chords[i].endBeat) return i
+        }
+        return -1
+    }
+
+    internal fun melodyIndexAtBeat(beat: Double, hintIndex: Int): Int {
+        if (hintIndex in melodyNotes.indices) {
+            val h = melodyNotes[hintIndex]
+            if (h.startBeat <= beat && beat < h.endBeat &&
+                (hintIndex == melodyNotes.lastIndex || melodyNotes[hintIndex + 1].startBeat > beat)
+            ) {
+                return hintIndex
+            }
+            val next = hintIndex + 1
+            if (next in melodyNotes.indices) {
+                val n = melodyNotes[next]
+                if (n.startBeat <= beat && beat < n.endBeat &&
+                    (next == melodyNotes.lastIndex || melodyNotes[next + 1].startBeat > beat)
+                ) {
+                    return next
+                }
+            }
+        }
         val idx = lastMelodyIndexAtOrBefore(beat)
         for (i in idx downTo 0) {
-            val note = melodyNotes[i]
-            if (beat < note.endBeat) return note
+            if (beat < melodyNotes[i].endBeat) return i
         }
-        return null
+        return -1
     }
 
     private fun lastChordIndexAtOrBefore(beat: Double): Int {
@@ -180,6 +227,7 @@ internal class ConoscopicSectionData(
     }
 }
 
+@Immutable
 internal data class ConoscopicVisualPreferences(
     val frequencyMode: ConoscopicFrequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
     val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.CONSONANCE,
@@ -192,6 +240,7 @@ internal data class ConoscopicVisualPreferences(
     val showHud: Boolean = true
 )
 
+@Immutable
 internal data class ConoscopicHarmonicFrame(
     val opticalState: ConoscopicOpticalState,
     /** Sounding musical pitch lines for HUD display (kept distinct from broadband Michel-Levy bands). */
@@ -1246,10 +1295,10 @@ internal object ConoscopicHarmonicMapper {
             rootDegree == 1 && !hasTritone && !hasSubdominantFour && chromaticToneCount == 0 &&
                 applied == 0 && borrowedContribution == 0f -> 0f
             hasTritone -> 24f
-            hasLeadingTone && rootDegree in setOf(5, 7) -> 21f
-            hasSubdominantFour && rootDegree in setOf(2, 4) -> 16f
-            hasModalCharacteristicTone && rootDegree in setOf(2, 4, 5, 7) -> 15f
-            rootDegree in setOf(3, 6) -> 10f
+            hasLeadingTone && (rootDegree == 5 || rootDegree == 7) -> 21f
+            hasSubdominantFour && (rootDegree == 2 || rootDegree == 4) -> 16f
+            hasModalCharacteristicTone && (rootDegree == 2 || rootDegree == 4 || rootDegree == 5 || rootDegree == 7) -> 15f
+            rootDegree == 3 || rootDegree == 6 -> 10f
             hasSubdominantFour -> 13f
             hasLeadingTone -> 14f
             hasModalCharacteristicTone -> 11f
@@ -1701,11 +1750,16 @@ internal object ConoscopicHarmonicMapper {
             }
             if (existingIdx >= 0) {
                 val prev = merged[existingIdx]
+                val mergedLcm = when {
+                    prev.consonanceLcm == null -> candidate.consonanceLcm
+                    candidate.consonanceLcm == null -> prev.consonanceLcm
+                    else -> maxOf(prev.consonanceLcm, candidate.consonanceLcm)
+                }
                 merged[existingIdx] = prev.copy(
                     weight = prev.weight + candidate.weight,
                     isMelody = prev.isMelody || candidate.isMelody,
                     scaleDegreeLabel = prev.scaleDegreeLabel.ifEmpty { candidate.scaleDegreeLabel },
-                    consonanceLcm = listOfNotNull(prev.consonanceLcm, candidate.consonanceLcm).maxOrNull()
+                    consonanceLcm = mergedLcm
                 )
             } else if (merged.size < CONOSCOPIC_MAX_SPECTRAL_LINES) {
                 merged += candidate
@@ -1791,80 +1845,211 @@ internal class ConoscopicStateSmoother {
         immediate: Boolean = false
     ): ConoscopicOpticalState {
         if (!initialized || immediate || lastNanos == 0L) {
-            initialized = true
-            lastNanos = nowNanos
-            stageAngleRad = target.stageAngleRad
-            stageVel = 0f
-            opticHalfAngleRad = target.opticHalfAngleRad
-            opticHalfVel = 0f
-            birefringence = target.birefringence
-            birefringenceVel = 0f
-            opticSign = target.opticSign
-            cutTiltRad = target.cutTiltRad
-            cutTiltVel = 0f
-            cutAzimuthRad = target.cutAzimuthRad
-            compensatorNm = target.compensatorNm
-            analyzerAngleRad = target.analyzerAngleRad
-            opticalActivityRad = target.opticalActivityRad
-            opticalActivityVel = 0f
-            dispersion = target.dispersion
-            thicknessScale = target.thicknessScale
-            thicknessVel = 0f
-            bandSharpness = target.bandSharpness
-            overallIntensity = target.overallIntensity
+            snapTo(
+                stageAngleRad = target.stageAngleRad,
+                opticHalfAngleRad = target.opticHalfAngleRad,
+                birefringence = target.birefringence,
+                opticSign = target.opticSign,
+                cutTiltRad = target.cutTiltRad,
+                cutAzimuthRad = target.cutAzimuthRad,
+                compensatorNm = target.compensatorNm,
+                analyzerAngleRad = target.analyzerAngleRad,
+                opticalActivityRad = target.opticalActivityRad,
+                dispersion = target.dispersion,
+                thicknessScale = target.thicknessScale,
+                bandSharpness = target.bandSharpness,
+                overallIntensity = target.overallIntensity,
+                nowNanos = nowNanos
+            )
             return target
         }
 
+        advanceSpring(
+            targetStageAngleRad = target.stageAngleRad,
+            targetOpticHalfAngleRad = target.opticHalfAngleRad,
+            targetBirefringence = target.birefringence,
+            targetOpticSign = target.opticSign,
+            targetCutTiltRad = target.cutTiltRad,
+            targetCutAzimuthRad = target.cutAzimuthRad,
+            targetCompensatorNm = target.compensatorNm,
+            targetAnalyzerAngleRad = target.analyzerAngleRad,
+            targetOpticalActivityRad = target.opticalActivityRad,
+            targetDispersion = target.dispersion,
+            targetThicknessScale = target.thicknessScale,
+            targetBandSharpness = target.bandSharpness,
+            targetOverallIntensity = target.overallIntensity,
+            nowNanos = nowNanos,
+            bpm = bpm
+        )
+        return currentCopy(target)
+    }
+
+    /**
+     * Zero-allocation per-frame spring step writing directly into [out] (SR-11).
+     */
+    fun stepInto(
+        target: ConoscopicMutableOpticalState,
+        nowNanos: Long,
+        bpm: Double,
+        immediate: Boolean = false,
+        out: ConoscopicMutableOpticalState
+    ): ConoscopicMutableOpticalState {
+        if (!initialized || immediate || lastNanos == 0L) {
+            snapTo(
+                stageAngleRad = target.stageAngleRad,
+                opticHalfAngleRad = target.opticHalfAngleRad,
+                birefringence = target.birefringence,
+                opticSign = target.opticSign,
+                cutTiltRad = target.cutTiltRad,
+                cutAzimuthRad = target.cutAzimuthRad,
+                compensatorNm = target.compensatorNm,
+                analyzerAngleRad = target.analyzerAngleRad,
+                opticalActivityRad = target.opticalActivityRad,
+                dispersion = target.dispersion,
+                thicknessScale = target.thicknessScale,
+                bandSharpness = target.bandSharpness,
+                overallIntensity = target.overallIntensity,
+                nowNanos = nowNanos
+            )
+        } else {
+            advanceSpring(
+                targetStageAngleRad = target.stageAngleRad,
+                targetOpticHalfAngleRad = target.opticHalfAngleRad,
+                targetBirefringence = target.birefringence,
+                targetOpticSign = target.opticSign,
+                targetCutTiltRad = target.cutTiltRad,
+                targetCutAzimuthRad = target.cutAzimuthRad,
+                targetCompensatorNm = target.compensatorNm,
+                targetAnalyzerAngleRad = target.analyzerAngleRad,
+                targetOpticalActivityRad = target.opticalActivityRad,
+                targetDispersion = target.dispersion,
+                targetThicknessScale = target.thicknessScale,
+                targetBandSharpness = target.bandSharpness,
+                targetOverallIntensity = target.overallIntensity,
+                nowNanos = nowNanos,
+                bpm = bpm
+            )
+        }
+        out.stageAngleRad = stageAngleRad
+        out.opticHalfAngleRad = opticHalfAngleRad
+        out.birefringence = birefringence
+        out.opticSign = opticSign
+        out.cutTiltRad = cutTiltRad
+        out.cutAzimuthRad = cutAzimuthRad
+        out.polarizerAngleRad = target.polarizerAngleRad
+        out.analyzerAngleRad = analyzerAngleRad
+        out.compensatorNm = compensatorNm
+        out.opticalActivityRad = opticalActivityRad
+        out.dispersion = dispersion
+        out.thicknessScale = thicknessScale
+        out.bandSharpness = bandSharpness
+        out.overallIntensity = overallIntensity
+        out.lines = target.lines
+        return out
+    }
+
+    private fun snapTo(
+        stageAngleRad: Float,
+        opticHalfAngleRad: Float,
+        birefringence: Float,
+        opticSign: Float,
+        cutTiltRad: Float,
+        cutAzimuthRad: Float,
+        compensatorNm: Float,
+        analyzerAngleRad: Float,
+        opticalActivityRad: Float,
+        dispersion: Float,
+        thicknessScale: Float,
+        bandSharpness: Float,
+        overallIntensity: Float,
+        nowNanos: Long
+    ) {
+        initialized = true
+        lastNanos = nowNanos
+        this.stageAngleRad = stageAngleRad
+        stageVel = 0f
+        this.opticHalfAngleRad = opticHalfAngleRad
+        opticHalfVel = 0f
+        this.birefringence = birefringence
+        birefringenceVel = 0f
+        this.opticSign = opticSign
+        this.cutTiltRad = cutTiltRad
+        cutTiltVel = 0f
+        this.cutAzimuthRad = cutAzimuthRad
+        this.compensatorNm = compensatorNm
+        this.analyzerAngleRad = analyzerAngleRad
+        this.opticalActivityRad = opticalActivityRad
+        opticalActivityVel = 0f
+        this.dispersion = dispersion
+        this.thicknessScale = thicknessScale
+        thicknessVel = 0f
+        this.bandSharpness = bandSharpness
+        this.overallIntensity = overallIntensity
+    }
+
+    private fun advanceSpring(
+        targetStageAngleRad: Float,
+        targetOpticHalfAngleRad: Float,
+        targetBirefringence: Float,
+        targetOpticSign: Float,
+        targetCutTiltRad: Float,
+        targetCutAzimuthRad: Float,
+        targetCompensatorNm: Float,
+        targetAnalyzerAngleRad: Float,
+        targetOpticalActivityRad: Float,
+        targetDispersion: Float,
+        targetThicknessScale: Float,
+        targetBandSharpness: Float,
+        targetOverallIntensity: Float,
+        nowNanos: Long,
+        bpm: Double
+    ) {
         val dt = ((nowNanos - lastNanos) / 1_000_000_000.0).coerceIn(0.0, 0.05).toFloat()
         lastNanos = nowNanos
-        if (dt <= 0f) {
-            return currentCopy(target)
-        }
+        if (dt <= 0f) return
 
         val clampedBpm = bpm.coerceIn(55.0, 210.0).toFloat()
         val omega = (clampedBpm * 0.135f).coerceIn(10.5f, 24f)
         val zeta = 0.76f
         val fastAlpha = 1f - exp(-dt * omega * 0.85f)
 
-        val stageErr = shortestAngleDelta(stageAngleRad, target.stageAngleRad)
+        val stageErr = shortestAngleDelta(stageAngleRad, targetStageAngleRad)
         stageVel += (omega * omega * stageErr - 2f * zeta * omega * stageVel) * dt
         stageAngleRad += stageVel * dt
 
-        val vErr = target.opticHalfAngleRad - opticHalfAngleRad
+        val vErr = targetOpticHalfAngleRad - opticHalfAngleRad
         opticHalfVel += (omega * omega * vErr - 2f * zeta * omega * opticHalfVel) * dt
         opticHalfAngleRad = (opticHalfAngleRad + opticHalfVel * dt).coerceIn(0f, 0.62f)
 
-        val dnErr = target.birefringence - birefringence
+        val dnErr = targetBirefringence - birefringence
         birefringenceVel += (omega * omega * dnErr - 2f * 0.92f * omega * birefringenceVel) * dt
         birefringence = (birefringence + birefringenceVel * dt).coerceIn(0.012f, 0.105f)
 
-        if (cutTiltRad < 0.005f && target.cutTiltRad >= 0.005f) {
-            cutAzimuthRad = target.cutAzimuthRad
+        if (cutTiltRad < 0.005f && targetCutTiltRad >= 0.005f) {
+            cutAzimuthRad = targetCutAzimuthRad
         } else {
-            cutAzimuthRad += shortestAngleDelta(cutAzimuthRad, target.cutAzimuthRad) * fastAlpha
+            cutAzimuthRad += shortestAngleDelta(cutAzimuthRad, targetCutAzimuthRad) * fastAlpha
         }
-        val tiltErr = target.cutTiltRad - cutTiltRad
+        val tiltErr = targetCutTiltRad - cutTiltRad
         cutTiltVel += (omega * omega * tiltErr - 2f * 0.82f * omega * cutTiltVel) * dt
         cutTiltRad = (cutTiltRad + cutTiltVel * dt).coerceIn(0f, 0.52f)
 
         val rhoOmega = omega * 1.25f
-        val rhoErr = target.opticalActivityRad - opticalActivityRad
+        val rhoErr = targetOpticalActivityRad - opticalActivityRad
         opticalActivityVel += (rhoOmega * rhoOmega * rhoErr - 2f * 0.78f * rhoOmega * opticalActivityVel) * dt
         opticalActivityRad = (opticalActivityRad + opticalActivityVel * dt).coerceIn(-1.6f, 1.6f)
 
         val thOmega = omega * 1.3f
-        val thErr = target.thicknessScale - thicknessScale
+        val thErr = targetThicknessScale - thicknessScale
         thicknessVel += (thOmega * thOmega * thErr - 2f * 0.74f * thOmega * thicknessVel) * dt
         thicknessScale = (thicknessScale + thicknessVel * dt).coerceIn(0.70f, 1.50f)
 
-        opticSign += (target.opticSign - opticSign) * fastAlpha
-        compensatorNm += (target.compensatorNm - compensatorNm) * fastAlpha
-        analyzerAngleRad += shortestAngleDelta(analyzerAngleRad, target.analyzerAngleRad) * fastAlpha
-        dispersion += (target.dispersion - dispersion) * fastAlpha
-        bandSharpness += (target.bandSharpness - bandSharpness) * fastAlpha
-        overallIntensity += (target.overallIntensity - overallIntensity) * fastAlpha
-
-        return currentCopy(target)
+        opticSign += (targetOpticSign - opticSign) * fastAlpha
+        compensatorNm += (targetCompensatorNm - compensatorNm) * fastAlpha
+        analyzerAngleRad += shortestAngleDelta(analyzerAngleRad, targetAnalyzerAngleRad) * fastAlpha
+        dispersion += (targetDispersion - dispersion) * fastAlpha
+        bandSharpness += (targetBandSharpness - bandSharpness) * fastAlpha
+        overallIntensity += (targetOverallIntensity - overallIntensity) * fastAlpha
     }
 
     private fun currentCopy(target: ConoscopicOpticalState): ConoscopicOpticalState = target.copy(
@@ -1900,6 +2085,8 @@ internal class ConoscopicTargetCache(
     private val layerTarget: ConoscopicLayerTarget = ConoscopicLayerTarget.COMBINED
 ) {
     private var lastSection: ConoscopicSectionData? = null
+    private var lastChordIdx: Int = -1
+    private var lastMelodyIdx: Int = -1
     private var lastChord: ConoscopicChordSnapshot? = null
     private var lastMelody: ConoscopicMelodySnapshot? = null
     private var lastKey: KeyInfo? = null
@@ -1913,6 +2100,7 @@ internal class ConoscopicTargetCache(
     private var lastArpToneIndex: Int = -1
     private var cachedLines: List<ConoscopicSpectralLine> = emptyList()
     private var cachedBaseState: ConoscopicOpticalState? = null
+    private val scratchOut = ConoscopicMutableOpticalState()
 
     fun targetStateAtBeat(
         sectionData: ConoscopicSectionData,
@@ -1925,11 +2113,59 @@ internal class ConoscopicTargetCache(
         isPlaying: Boolean,
         arpeggiateCycles: Double = 0.0
     ): ConoscopicOpticalState {
-        val chord = sectionData.chordAtBeat(beat)
+        fillTargetStateAtBeat(
+            sectionData = sectionData,
+            beat = beat,
+            globalTranspose = globalTranspose,
+            isSimpleMode = isSimpleMode,
+            useRelativeIonianContext = useRelativeIonianContext,
+            melodyChordBalance = melodyChordBalance,
+            preferences = preferences,
+            isPlaying = isPlaying,
+            arpeggiateCycles = arpeggiateCycles,
+            out = scratchOut
+        )
+        return scratchOut.toImmutable()
+    }
+
+    /**
+     * Zero-allocation target state lookup writing directly into [out] (SR-11), with O(1)
+     * index-hinted chord/melody resolution during sequential playback.
+     */
+    fun fillTargetStateAtBeat(
+        sectionData: ConoscopicSectionData,
+        beat: Double,
+        globalTranspose: Int,
+        isSimpleMode: Boolean,
+        useRelativeIonianContext: Boolean,
+        melodyChordBalance: Float,
+        preferences: ConoscopicVisualPreferences,
+        isPlaying: Boolean,
+        arpeggiateCycles: Double = 0.0,
+        out: ConoscopicMutableOpticalState
+    ): ConoscopicMutableOpticalState {
+        if (sectionData !== lastSection) {
+            lastChordIdx = -1
+            lastMelodyIdx = -1
+        }
+        val chordIdx = sectionData.chordIndexAtBeat(beat, lastChordIdx)
+        lastChordIdx = chordIdx
+        val chord = if (chordIdx >= 0) sectionData.chords[chordIdx] else null
+
         val melody = when (layerTarget) {
             ConoscopicLayerTarget.CHORD_ONLY -> null
-            ConoscopicLayerTarget.MELODY_ONLY -> sectionData.melodyAtBeat(beat)
-            ConoscopicLayerTarget.COMBINED -> if (preferences.includeMelody) sectionData.melodyAtBeat(beat) else null
+            ConoscopicLayerTarget.MELODY_ONLY -> {
+                val mIdx = sectionData.melodyIndexAtBeat(beat, lastMelodyIdx)
+                lastMelodyIdx = mIdx
+                if (mIdx >= 0) sectionData.melodyNotes[mIdx] else null
+            }
+            ConoscopicLayerTarget.COMBINED -> if (preferences.includeMelody) {
+                val mIdx = sectionData.melodyIndexAtBeat(beat, lastMelodyIdx)
+                lastMelodyIdx = mIdx
+                if (mIdx >= 0) sectionData.melodyNotes[mIdx] else null
+            } else {
+                null
+            }
         }
         val activeKey = chord?.key ?: melody?.key ?: sectionData.keyAtBeat(beat)
         val arpToneIndex = ConoscopicHarmonicMapper.activeArpeggioToneIndex(
@@ -2003,31 +2239,30 @@ internal class ConoscopicTargetCache(
             lastArpToneIndex = arpToneIndex
             cachedBaseState = frame.opticalState
             cachedLines = frame.opticalState.lines
-            return frame.opticalState
+            out.copyFrom(frame.opticalState)
+            return out
         }
 
         val base = cachedBaseState!!
-        if (!isPlaying) return base
+        out.copyFrom(base)
+        if (!isPlaying) return out
 
         val degToRad = (PI / 180.0).toFloat()
         if (layerTarget == ConoscopicLayerTarget.MELODY_ONLY) {
-            if (melody == null) return base
+            if (melody == null) return out
             val melDuration = (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)
             val melProgress = ((beat - melody.startBeat) / melDuration).toFloat().coerceIn(0f, 1f)
             val melEnv = exp(-3.2f * melProgress)
             val leapFactor = (melody.intervalFromPrevSemitones.coerceIn(-12, 12) / 12f)
             val beatPulse = cos((beat - 1.0) * 2.0 * PI).toFloat() * 0.045f
-            val thicknessScale = (1f + 0.14f * melEnv + 0.24f * leapFactor * melEnv + beatPulse)
+            out.thicknessScale = (1f + 0.14f * melEnv + 0.24f * leapFactor * melEnv + beatPulse)
                 .coerceIn(0.74f, 1.44f)
-            val intensity = 0.90f + 0.22f * melEnv
-            return base.copy(
-                thicknessScale = thicknessScale,
-                overallIntensity = intensity,
-                lines = cachedLines
-            )
+            out.overallIntensity = 0.90f + 0.22f * melEnv
+            out.lines = cachedLines
+            return out
         }
 
-        if (chord == null) return base
+        if (chord == null) return out
         val geom = chord.geometry(useRelativeIonianContext)
         val baseStageDeg = ConoscopicHarmonicMapper.stageRotationDegForFifths(
             signedFifths = geom.signedFifths,
@@ -2064,18 +2299,14 @@ internal class ConoscopicTargetCache(
             val pitchHeightFactor = ((melody.midiNote - 64f) / 18f).coerceIn(-0.6f, 0.8f)
             melodyThicknessOffset = (leapFactor * 0.22f * melEnv) + (pitchHeightFactor * 0.12f)
         }
-        val thicknessScale = (1f + onsetSurge + beatPulse + melodyThicknessOffset).coerceIn(0.76f, 1.42f)
-        val attackBrightness = if (arpToneIndex >= 0) {
+        out.stageAngleRad = (baseStageDeg + precessionDeg) * degToRad
+        out.thicknessScale = (1f + onsetSurge + beatPulse + melodyThicknessOffset).coerceIn(0.76f, 1.42f)
+        out.overallIntensity = if (arpToneIndex >= 0) {
             0.90f + 0.16f * exp(-5.0f * arpSlotProgress) + 0.06f * geom.harmonicTension
         } else {
             0.92f + 0.14f * exp(-4.5f * chordProgress) + 0.08f * geom.harmonicTension
         }
-
-        return base.copy(
-            stageAngleRad = (baseStageDeg + precessionDeg) * degToRad,
-            thicknessScale = thicknessScale,
-            overallIntensity = attackBrightness,
-            lines = cachedLines
-        )
+        out.lines = cachedLines
+        return out
     }
 }

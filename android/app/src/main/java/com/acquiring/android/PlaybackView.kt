@@ -101,6 +101,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
@@ -186,6 +187,19 @@ private data class PlaybackTimelineChordVisual(
     val beat: Double,
     val duration: Double,
     val display: RomanNumeralDisplay?
+)
+
+private data class ConoscopicChordHudKey(
+    val sectionData: ConoscopicSectionData,
+    val chord: ConoscopicChordSnapshot?,
+    val key: KeyInfo,
+    val arpToneIndex: Int,
+    val globalTranspose: Int,
+    val isSimpleMode: Boolean,
+    val useRelativeIonianContext: Boolean,
+    val melodyChordBalance: Float,
+    val arpeggiateCycles: Double,
+    val preferences: ConoscopicVisualPreferences
 )
 
 internal data class PlaybackArpeggioOption(val label: String, val cyclesPerBeat: Double)
@@ -372,20 +386,32 @@ internal fun PlaybackTab(
     var conoscopicCrispDiscreteBands by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(true)
     }
-    val conoscopicPreferences = ConoscopicVisualPreferences(
-        frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
-            ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
-        colorScheme = ConoscopicColorScheme.entries.firstOrNull { it.name == conoscopicColorSchemeName }
-            ?: ConoscopicColorScheme.CONSONANCE,
-        compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
-            ?: ConoscopicCompensator.OFF,
-        parallelPolars = conoscopicParallelPolars,
-        includeMelody = conoscopicIncludeMelody,
-        splitChordAndMelody = conoscopicSplitChordAndMelody,
-        showCrosshairs = conoscopicShowCrosshairs,
-        showHud = conoscopicShowHud,
-        crispDiscreteBands = conoscopicCrispDiscreteBands
-    )
+    val conoscopicPreferences = remember(
+        conoscopicFreqModeName,
+        conoscopicColorSchemeName,
+        conoscopicCompensatorName,
+        conoscopicParallelPolars,
+        conoscopicIncludeMelody,
+        conoscopicSplitChordAndMelody,
+        conoscopicShowCrosshairs,
+        conoscopicShowHud,
+        conoscopicCrispDiscreteBands
+    ) {
+        ConoscopicVisualPreferences(
+            frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
+                ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
+            colorScheme = ConoscopicColorScheme.entries.firstOrNull { it.name == conoscopicColorSchemeName }
+                ?: ConoscopicColorScheme.CONSONANCE,
+            compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
+                ?: ConoscopicCompensator.OFF,
+            parallelPolars = conoscopicParallelPolars,
+            includeMelody = conoscopicIncludeMelody,
+            splitChordAndMelody = conoscopicSplitChordAndMelody,
+            showCrosshairs = conoscopicShowCrosshairs,
+            showHud = conoscopicShowHud,
+            crispDiscreteBands = conoscopicCrispDiscreteBands
+        )
+    }
     val conoscopicSectionData = remember(section, melody, songIonianKey, isConoscopicPage) {
         if (isConoscopicPage) {
             ConoscopicHarmonicMapper.buildSectionData(section, melody, songIonianKey)
@@ -404,85 +430,98 @@ internal fun PlaybackTab(
         }
     }
 
+    // Active playback/scrub frame clock: intentionally never reads trackedBeat.value so note
+    // changes never recompose PlaybackTab or restart the withFrameNanos loop.
     LaunchedEffect(
-        isPlaying,
-        isSimpleMode,
         isLifecycleStarted,
         isConoscopicPage,
+        isPlaying,
         isScrubbing,
-        trackedBeat.value,
+        isSimpleMode
+    ) {
+        if (!isLifecycleStarted) return@LaunchedEffect
+        val shouldRunClock = if (isConoscopicPage) {
+            isPlaying || isScrubbing
+        } else {
+            isPlaying && !isSimpleMode
+        }
+        if (!shouldRunClock) return@LaunchedEffect
+        while (isActive) {
+            withFrameNanos { frameClock.value = it }
+        }
+    }
+
+    // Paused conoscopic settle loop: observes trackedBeat via snapshotFlow only while paused,
+    // settling smoothly after a seek/control change and then halting cleanly at 0% CPU.
+    LaunchedEffect(
+        isLifecycleStarted,
+        isConoscopicPage,
+        isPlaying,
+        isScrubbing,
+        conoscopicSectionData,
         globalTranspose,
+        isSimpleMode,
         useRelativeIonianContext,
         melodyChordBalance,
         arpeggiateCycles,
         conoscopicPreferences,
-        sessionKey
+        sessionKey,
+        endBeat
     ) {
-        if (!isLifecycleStarted) return@LaunchedEffect
-        if (isConoscopicPage) {
-            if (isPlaying || isScrubbing) {
-                while (isActive) {
+        if (!isLifecycleStarted || !isConoscopicPage || isPlaying || isScrubbing) {
+            return@LaunchedEffect
+        }
+        val sectionData = conoscopicSectionData ?: return@LaunchedEffect
+        snapshotFlow { trackedBeat.value.coerceIn(1.0, endBeat) }.collectLatest { pausedBeat ->
+            if (conoscopicPreferences.splitChordAndMelody) {
+                val chordTarget = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = pausedBeat,
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = conoscopicPreferences,
+                    isPlaying = false,
+                    arpeggiateCycles = arpeggiateCycles
+                ).opticalState
+                val melodyTarget = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = pausedBeat,
+                    globalTranspose = globalTranspose,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    preferences = conoscopicPreferences,
+                    isPlaying = false,
+                    arpeggiateCycles = arpeggiateCycles
+                ).opticalState
+                var frames = 0
+                while (isActive && frames < 60) {
                     withFrameNanos { frameClock.value = it }
+                    frames++
+                    if (!conoscopicChordSmoother.isSettling(chordTarget) &&
+                        !conoscopicMelodySmoother.isSettling(melodyTarget)
+                    ) {
+                        break
+                    }
                 }
             } else {
-                // Settle smoothly after a paused scrub or optical control change, then halt.
-                val sectionData = conoscopicSectionData ?: return@LaunchedEffect
-                val pausedBeat = trackedBeat.value.coerceIn(1.0, endBeat)
-                if (conoscopicPreferences.splitChordAndMelody) {
-                    val chordTarget = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
-                        sectionData = sectionData,
-                        beat = pausedBeat,
-                        globalTranspose = globalTranspose,
-                        isSimpleMode = isSimpleMode,
-                        useRelativeIonianContext = useRelativeIonianContext,
-                        melodyChordBalance = melodyChordBalance,
-                        preferences = conoscopicPreferences,
-                        isPlaying = false,
-                        arpeggiateCycles = arpeggiateCycles
-                    ).opticalState
-                    val melodyTarget = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
-                        sectionData = sectionData,
-                        beat = pausedBeat,
-                        globalTranspose = globalTranspose,
-                        useRelativeIonianContext = useRelativeIonianContext,
-                        preferences = conoscopicPreferences,
-                        isPlaying = false,
-                        arpeggiateCycles = arpeggiateCycles
-                    ).opticalState
-                    var frames = 0
-                    while (isActive && frames < 60) {
-                        withFrameNanos { frameClock.value = it }
-                        frames++
-                        if (!conoscopicChordSmoother.isSettling(chordTarget) &&
-                            !conoscopicMelodySmoother.isSettling(melodyTarget)
-                        ) {
-                            break
-                        }
-                    }
-                } else {
-                    val target = ConoscopicHarmonicMapper.targetFrameAtBeat(
-                        sectionData = sectionData,
-                        beat = pausedBeat,
-                        globalTranspose = globalTranspose,
-                        isSimpleMode = isSimpleMode,
-                        useRelativeIonianContext = useRelativeIonianContext,
-                        melodyChordBalance = melodyChordBalance,
-                        preferences = conoscopicPreferences,
-                        isPlaying = false,
-                        arpeggiateCycles = arpeggiateCycles
-                    ).opticalState
-                    var frames = 0
-                    while (isActive && frames < 60) {
-                        withFrameNanos { frameClock.value = it }
-                        frames++
-                        if (!conoscopicSmoother.isSettling(target)) break
-                    }
+                val target = ConoscopicHarmonicMapper.targetFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = pausedBeat,
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = conoscopicPreferences,
+                    isPlaying = false,
+                    arpeggiateCycles = arpeggiateCycles
+                ).opticalState
+                var frames = 0
+                while (isActive && frames < 60) {
+                    withFrameNanos { frameClock.value = it }
+                    frames++
+                    if (!conoscopicSmoother.isSettling(target)) break
                 }
-            }
-        } else {
-            if (!isPlaying || isSimpleMode) return@LaunchedEffect
-            while (isActive) {
-                withFrameNanos { frameClock.value = it }
             }
         }
     }
@@ -808,31 +847,36 @@ internal fun PlaybackTab(
         section.chords,
         sectionKeys,
         useRelativeIonianContext,
-        ionianContextKey
+        ionianContextKey,
+        isConoscopicPage
     ) {
-        section.chords.map { chord ->
-            val beat = normalizePlaybackBeat(
-                (chord["beat"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
-            )
-            val duration = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
-            val isRest = (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
-                (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
-            val display = if (isRest) {
-                null
-            } else {
-                val chordKey = sectionKeys.keyAtBeat(beat)
-                val symbol = if (useRelativeIonianContext) {
-                    ChordInterpreter.getRelativeIonianRomanSymbol(
-                        chord,
-                        chordKey,
-                        ionianContextKey
-                    )
+        if (isConoscopicPage) {
+            emptyList()
+        } else {
+            section.chords.map { chord ->
+                val beat = normalizePlaybackBeat(
+                    (chord["beat"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
+                )
+                val duration = (chord["duration"] as? JsonPrimitive)?.doubleOrNull ?: 1.0
+                val isRest = (chord["isRest"] as? JsonPrimitive)?.booleanOrNull == true ||
+                    (chord["rest"] as? JsonPrimitive)?.booleanOrNull == true
+                val display = if (isRest) {
+                    null
                 } else {
-                    ChordInterpreter.getRomanSymbol(chord, chordKey)
+                    val chordKey = sectionKeys.keyAtBeat(beat)
+                    val symbol = if (useRelativeIonianContext) {
+                        ChordInterpreter.getRelativeIonianRomanSymbol(
+                            chord,
+                            chordKey,
+                            ionianContextKey
+                        )
+                    } else {
+                        ChordInterpreter.getRomanSymbol(chord, chordKey)
+                    }
+                    RomanNumeralDisplay.fromChord(symbol, chord["borrowed"])
                 }
-                RomanNumeralDisplay.fromChord(symbol, chord["borrowed"])
+                PlaybackTimelineChordVisual(beat, duration, display)
             }
-            PlaybackTimelineChordVisual(beat, duration, display)
         }
     }
     val activeKey = remember(sectionKeys, currentBeat) {
@@ -887,17 +931,35 @@ internal fun PlaybackTab(
     val chordSpelledRootCache = remember(section) {
         HashMap<Pair<JsonObject, KeyInfo>, SpelledPitch?>()
     }
-    val currentChordInterpretation = remember(soundingChord, activeKey, chordInterpretationCache) {
-        soundingChord?.let { chord ->
-            chordInterpretationCache.getOrPut(chord to activeKey) {
-                ChordInterpreter.interpret(chord, activeKey)
+    val currentChordInterpretation = remember(
+        soundingChord,
+        activeKey,
+        chordInterpretationCache,
+        isConoscopicPage
+    ) {
+        if (isConoscopicPage) {
+            null
+        } else {
+            soundingChord?.let { chord ->
+                chordInterpretationCache.getOrPut(chord to activeKey) {
+                    ChordInterpreter.interpret(chord, activeKey)
+                }
             }
         }
     }
-    val currentChordSpelledRoot = remember(soundingChord, activeKey, chordSpelledRootCache) {
-        soundingChord?.let { chord ->
-            chordSpelledRootCache.getOrPut(chord to activeKey) {
-                ChordInterpreter.resolveChordRoot(chord, activeKey)?.pitch
+    val currentChordSpelledRoot = remember(
+        soundingChord,
+        activeKey,
+        chordSpelledRootCache,
+        isConoscopicPage
+    ) {
+        if (isConoscopicPage) {
+            null
+        } else {
+            soundingChord?.let { chord ->
+                chordSpelledRootCache.getOrPut(chord to activeKey) {
+                    ChordInterpreter.resolveChordRoot(chord, activeKey)?.pitch
+                }
             }
         }
     }
@@ -1289,190 +1351,244 @@ internal fun PlaybackTab(
         }
 
         if (isConoscopicPage && conoscopicSectionData != null) {
-            val hudBeat = if (isScrubbing) currentBeat else trackedBeat.value.coerceIn(1.0, endBeat)
-            val hudFrame = remember(
-                conoscopicSectionData,
-                hudBeat,
-                globalTranspose,
-                isSimpleMode,
-                useRelativeIonianContext,
-                melodyChordBalance,
-                arpeggiateCycles,
-                conoscopicPreferences
-            ) {
-                ConoscopicHarmonicMapper.targetFrameAtBeat(
-                    sectionData = conoscopicSectionData,
-                    beat = hudBeat,
-                    globalTranspose = globalTranspose,
-                    isSimpleMode = isSimpleMode,
-                    useRelativeIonianContext = useRelativeIonianContext,
-                    melodyChordBalance = melodyChordBalance,
-                    preferences = conoscopicPreferences,
-                    arpeggiateCycles = arpeggiateCycles
-                )
+            val latestConoscopicSectionDataState = rememberUpdatedState(conoscopicSectionData)
+            val latestGlobalTransposeState = rememberUpdatedState(globalTranspose)
+            val latestIsSimpleModeState = rememberUpdatedState(isSimpleMode)
+            val latestLockInMajorState = rememberUpdatedState(useRelativeIonianContext)
+            val latestMelodyBalanceState = rememberUpdatedState(melodyChordBalance)
+            val latestArpeggiateCyclesState = rememberUpdatedState(arpeggiateCycles)
+            val latestConoscopicPrefsState = rememberUpdatedState(conoscopicPreferences)
+            val latestIsScrubbingState = rememberUpdatedState(isScrubbing)
+            val latestScrubBeatState = rememberUpdatedState(currentBeat)
+
+            // Lazy derivedStateOf HUD providers: never read trackedBeat.value in PlaybackTab,
+            // skip unused single/split HUD frames, and isolate Chord HUD from melody note ticks.
+            val effectiveScaleState = remember(endBeat) {
+                derivedStateOf {
+                    if (latestLockInMajorState.value) {
+                        "major"
+                    } else {
+                        val beat = if (latestIsScrubbingState.value) {
+                            latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                        } else {
+                            trackedBeat.value.coerceIn(1.0, endBeat)
+                        }
+                        val data = latestConoscopicSectionDataState.value
+                        val chord = data.chordAtBeat(beat)
+                        val melodyNote = data.melodyAtBeat(beat)
+                        (chord?.key ?: melodyNote?.key ?: data.keyAtBeat(beat)).scale
+                    }
+                }
             }
-            val chordHudFrame = remember(
-                conoscopicSectionData,
-                hudBeat,
-                globalTranspose,
-                isSimpleMode,
-                useRelativeIonianContext,
-                melodyChordBalance,
-                arpeggiateCycles,
-                conoscopicPreferences
-            ) {
-                if (conoscopicPreferences.splitChordAndMelody) {
+            val singleHudFrameState = remember(endBeat) {
+                derivedStateOf {
+                    val prefs = latestConoscopicPrefsState.value
+                    if (!prefs.showHud || prefs.splitChordAndMelody) return@derivedStateOf null
+                    val beat = if (latestIsScrubbingState.value) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    ConoscopicHarmonicMapper.targetFrameAtBeat(
+                        sectionData = latestConoscopicSectionDataState.value,
+                        beat = beat,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        melodyChordBalance = latestMelodyBalanceState.value,
+                        preferences = prefs,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value
+                    )
+                }
+            }
+            // Key Chord HUD on discrete chord/key/arpeggio identity so fast melody notes do not
+            // recompute targetChordFrameAtBeat or recompose the CHORDS split panel.
+            val chordHudKeyState = remember(endBeat) {
+                derivedStateOf {
+                    val prefs = latestConoscopicPrefsState.value
+                    if (!prefs.showHud || !prefs.splitChordAndMelody) return@derivedStateOf null
+                    val beat = if (latestIsScrubbingState.value) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    val data = latestConoscopicSectionDataState.value
+                    val chord = data.chordAtBeat(beat)
+                    val key = chord?.key ?: data.keyAtBeat(beat)
+                    val arpIdx = ConoscopicHarmonicMapper.activeArpeggioToneIndex(
+                        chord = chord,
+                        beat = beat,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value
+                    )
+                    ConoscopicChordHudKey(
+                        sectionData = data,
+                        chord = chord,
+                        key = key,
+                        arpToneIndex = arpIdx,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        melodyChordBalance = latestMelodyBalanceState.value,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value,
+                        preferences = prefs
+                    )
+                }
+            }
+            val chordHudFrameState = remember(endBeat) {
+                derivedStateOf {
+                    val key = chordHudKeyState.value ?: return@derivedStateOf null
+                    val evalBeat = if (key.arpToneIndex >= 0 || key.chord == null) {
+                        if (latestIsScrubbingState.value) {
+                            latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                        } else {
+                            trackedBeat.value.coerceIn(1.0, endBeat)
+                        }
+                    } else {
+                        key.chord.startBeat
+                    }
                     ConoscopicHarmonicMapper.targetChordFrameAtBeat(
-                        sectionData = conoscopicSectionData,
-                        beat = hudBeat,
-                        globalTranspose = globalTranspose,
-                        isSimpleMode = isSimpleMode,
-                        useRelativeIonianContext = useRelativeIonianContext,
-                        melodyChordBalance = melodyChordBalance,
-                        preferences = conoscopicPreferences,
-                        arpeggiateCycles = arpeggiateCycles
+                        sectionData = key.sectionData,
+                        beat = evalBeat,
+                        globalTranspose = key.globalTranspose,
+                        isSimpleMode = key.isSimpleMode,
+                        useRelativeIonianContext = key.useRelativeIonianContext,
+                        melodyChordBalance = key.melodyChordBalance,
+                        preferences = key.preferences,
+                        arpeggiateCycles = key.arpeggiateCycles
                     )
-                } else {
-                    null
                 }
             }
-            val melodyHudFrame = remember(
-                conoscopicSectionData,
-                hudBeat,
-                globalTranspose,
-                useRelativeIonianContext,
-                arpeggiateCycles,
-                conoscopicPreferences
-            ) {
-                if (conoscopicPreferences.splitChordAndMelody) {
+            val melodyHudFrameState = remember(endBeat) {
+                derivedStateOf {
+                    val prefs = latestConoscopicPrefsState.value
+                    if (!prefs.showHud || !prefs.splitChordAndMelody) return@derivedStateOf null
+                    val beat = if (latestIsScrubbingState.value) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
                     ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
-                        sectionData = conoscopicSectionData,
-                        beat = hudBeat,
-                        globalTranspose = globalTranspose,
-                        useRelativeIonianContext = useRelativeIonianContext,
-                        preferences = conoscopicPreferences,
-                        arpeggiateCycles = arpeggiateCycles
+                        sectionData = latestConoscopicSectionDataState.value,
+                        beat = beat,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        preferences = prefs,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value
                     )
-                } else {
-                    null
                 }
             }
-            val latestConoscopicSectionData by rememberUpdatedState(conoscopicSectionData)
-            val latestGlobalTranspose by rememberUpdatedState(globalTranspose)
-            val latestIsSimpleMode by rememberUpdatedState(isSimpleMode)
-            val latestLockInMajor by rememberUpdatedState(useRelativeIonianContext)
-            val latestMelodyBalance by rememberUpdatedState(melodyChordBalance)
-            val latestArpeggiateCycles by rememberUpdatedState(arpeggiateCycles)
-            val latestConoscopicPrefs by rememberUpdatedState(conoscopicPreferences)
-            val latestIsScrubbing by rememberUpdatedState(isScrubbing)
-            val latestScrubBeat by rememberUpdatedState(currentBeat)
 
             val conoscopicTargetCache = remember { ConoscopicTargetCache(ConoscopicLayerTarget.COMBINED) }
             val conoscopicChordCache = remember { ConoscopicTargetCache(ConoscopicLayerTarget.CHORD_ONLY) }
             val conoscopicMelodyCache = remember { ConoscopicTargetCache(ConoscopicLayerTarget.MELODY_ONLY) }
 
-            val evaluateOpticalState = remember(playhead, conoscopicSmoother, conoscopicTargetCache, endBeat) {
-                { nowNanos: Long ->
-                    val liveBeat = if (latestIsPlaying && !latestIsScrubbing) {
-                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
-                    } else if (latestIsScrubbing) {
-                        latestScrubBeat.coerceIn(1.0, endBeat)
-                    } else {
-                        trackedBeat.value.coerceIn(1.0, endBeat)
-                    }
-                    val target = conoscopicTargetCache.targetStateAtBeat(
-                        sectionData = latestConoscopicSectionData,
-                        beat = liveBeat,
-                        globalTranspose = latestGlobalTranspose,
-                        isSimpleMode = latestIsSimpleMode,
-                        useRelativeIonianContext = latestLockInMajor,
-                        melodyChordBalance = latestMelodyBalance,
-                        preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing,
-                        arpeggiateCycles = latestArpeggiateCycles
-                    )
-                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
-                    conoscopicSmoother.step(
-                        target = target,
-                        nowNanos = clockNanos,
-                        bpm = latestBpm,
-                        immediate = latestIsScrubbing
-                    )
-                }
-            }
-            val evaluateChordState = remember(playhead, conoscopicChordSmoother, conoscopicChordCache, endBeat) {
-                { nowNanos: Long ->
-                    val liveBeat = if (latestIsPlaying && !latestIsScrubbing) {
-                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
-                    } else if (latestIsScrubbing) {
-                        latestScrubBeat.coerceIn(1.0, endBeat)
-                    } else {
-                        trackedBeat.value.coerceIn(1.0, endBeat)
-                    }
-                    val target = conoscopicChordCache.targetStateAtBeat(
-                        sectionData = latestConoscopicSectionData,
-                        beat = liveBeat,
-                        globalTranspose = latestGlobalTranspose,
-                        isSimpleMode = latestIsSimpleMode,
-                        useRelativeIonianContext = latestLockInMajor,
-                        melodyChordBalance = latestMelodyBalance,
-                        preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing,
-                        arpeggiateCycles = latestArpeggiateCycles
-                    )
-                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
-                    conoscopicChordSmoother.step(
-                        target = target,
-                        nowNanos = clockNanos,
-                        bpm = latestBpm,
-                        immediate = latestIsScrubbing
-                    )
-                }
-            }
-            val evaluateMelodyState = remember(playhead, conoscopicMelodySmoother, conoscopicMelodyCache, endBeat) {
-                { nowNanos: Long ->
-                    val liveBeat = if (latestIsPlaying && !latestIsScrubbing) {
-                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
-                    } else if (latestIsScrubbing) {
-                        latestScrubBeat.coerceIn(1.0, endBeat)
-                    } else {
-                        trackedBeat.value.coerceIn(1.0, endBeat)
-                    }
-                    val target = conoscopicMelodyCache.targetStateAtBeat(
-                        sectionData = latestConoscopicSectionData,
-                        beat = liveBeat,
-                        globalTranspose = latestGlobalTranspose,
-                        isSimpleMode = latestIsSimpleMode,
-                        useRelativeIonianContext = latestLockInMajor,
-                        melodyChordBalance = latestMelodyBalance,
-                        preferences = latestConoscopicPrefs,
-                        isPlaying = latestIsPlaying && !latestIsScrubbing,
-                        arpeggiateCycles = latestArpeggiateCycles
-                    )
-                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
-                    conoscopicMelodySmoother.step(
-                        target = target,
-                        nowNanos = clockNanos,
-                        bpm = latestBpm,
-                        immediate = latestIsScrubbing
-                    )
-                }
-            }
+            // Reusable per-panel scratch buffers for zero-allocation 60 Hz draw passes (SR-11)
+            val combinedTargetBuf = remember { ConoscopicMutableOpticalState() }
+            val combinedOutBuf = remember { ConoscopicMutableOpticalState() }
+            val chordTargetBuf = remember { ConoscopicMutableOpticalState() }
+            val chordOutBuf = remember { ConoscopicMutableOpticalState() }
+            val melodyTargetBuf = remember { ConoscopicMutableOpticalState() }
+            val melodyOutBuf = remember { ConoscopicMutableOpticalState() }
 
-            ConoscopicPlaybackPage(
-                frameClock = frameClock,
-                trackedBeat = trackedBeat,
-                scrubBeat = if (isScrubbing) currentBeat else null,
-                startBeat = timeline.startBeat,
-                endBeat = endBeat,
-                evaluateOpticalState = evaluateOpticalState,
-                hudFrame = hudFrame,
-                evaluateMelodyState = evaluateMelodyState,
-                evaluateChordState = evaluateChordState,
-                melodyHudFrame = melodyHudFrame,
-                chordHudFrame = chordHudFrame,
-                preferences = conoscopicPreferences,
-                onPreferencesChange = { next ->
+            val evaluateMutableOpticalState = remember(playhead, conoscopicSmoother, conoscopicTargetCache, endBeat) {
+                { nowNanos: Long ->
+                    val scrubbing = latestIsScrubbingState.value
+                    val liveBeat = if (latestIsPlaying && !scrubbing) {
+                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
+                    } else if (scrubbing) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    conoscopicTargetCache.fillTargetStateAtBeat(
+                        sectionData = latestConoscopicSectionDataState.value,
+                        beat = liveBeat,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        melodyChordBalance = latestMelodyBalanceState.value,
+                        preferences = latestConoscopicPrefsState.value,
+                        isPlaying = latestIsPlaying && !scrubbing,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value,
+                        out = combinedTargetBuf
+                    )
+                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
+                    conoscopicSmoother.stepInto(
+                        target = combinedTargetBuf,
+                        nowNanos = clockNanos,
+                        bpm = latestBpm,
+                        immediate = scrubbing,
+                        out = combinedOutBuf
+                    )
+                }
+            }
+            val evaluateMutableChordState = remember(playhead, conoscopicChordSmoother, conoscopicChordCache, endBeat) {
+                { nowNanos: Long ->
+                    val scrubbing = latestIsScrubbingState.value
+                    val liveBeat = if (latestIsPlaying && !scrubbing) {
+                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
+                    } else if (scrubbing) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    conoscopicChordCache.fillTargetStateAtBeat(
+                        sectionData = latestConoscopicSectionDataState.value,
+                        beat = liveBeat,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        melodyChordBalance = latestMelodyBalanceState.value,
+                        preferences = latestConoscopicPrefsState.value,
+                        isPlaying = latestIsPlaying && !scrubbing,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value,
+                        out = chordTargetBuf
+                    )
+                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
+                    conoscopicChordSmoother.stepInto(
+                        target = chordTargetBuf,
+                        nowNanos = clockNanos,
+                        bpm = latestBpm,
+                        immediate = scrubbing,
+                        out = chordOutBuf
+                    )
+                }
+            }
+            val evaluateMutableMelodyState = remember(playhead, conoscopicMelodySmoother, conoscopicMelodyCache, endBeat) {
+                { nowNanos: Long ->
+                    val scrubbing = latestIsScrubbingState.value
+                    val liveBeat = if (latestIsPlaying && !scrubbing) {
+                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
+                    } else if (scrubbing) {
+                        latestScrubBeatState.value.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    conoscopicMelodyCache.fillTargetStateAtBeat(
+                        sectionData = latestConoscopicSectionDataState.value,
+                        beat = liveBeat,
+                        globalTranspose = latestGlobalTransposeState.value,
+                        isSimpleMode = latestIsSimpleModeState.value,
+                        useRelativeIonianContext = latestLockInMajorState.value,
+                        melodyChordBalance = latestMelodyBalanceState.value,
+                        preferences = latestConoscopicPrefsState.value,
+                        isPlaying = latestIsPlaying && !scrubbing,
+                        arpeggiateCycles = latestArpeggiateCyclesState.value,
+                        out = melodyTargetBuf
+                    )
+                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
+                    conoscopicMelodySmoother.stepInto(
+                        target = melodyTargetBuf,
+                        nowNanos = clockNanos,
+                        bpm = latestBpm,
+                        immediate = scrubbing,
+                        out = melodyOutBuf
+                    )
+                }
+            }
+            val onConoscopicPreferencesChange = remember {
+                { next: ConoscopicVisualPreferences ->
                     conoscopicFreqModeName = next.frequencyMode.name
                     conoscopicColorSchemeName = next.colorScheme.name
                     conoscopicCompensatorName = next.compensator.name
@@ -1482,7 +1598,24 @@ internal fun PlaybackTab(
                     conoscopicShowCrosshairs = next.showCrosshairs
                     conoscopicShowHud = next.showHud
                     conoscopicCrispDiscreteBands = next.crispDiscreteBands
-                },
+                }
+            }
+
+            ConoscopicLivePlaybackPage(
+                frameClock = frameClock,
+                trackedBeat = trackedBeat,
+                scrubBeat = if (isScrubbing) currentBeat else null,
+                startBeat = timeline.startBeat,
+                endBeat = endBeat,
+                evaluateMutableOpticalState = evaluateMutableOpticalState,
+                evaluateMutableMelodyState = evaluateMutableMelodyState,
+                evaluateMutableChordState = evaluateMutableChordState,
+                hudFrameState = singleHudFrameState,
+                melodyHudFrameState = melodyHudFrameState,
+                chordHudFrameState = chordHudFrameState,
+                effectiveScaleState = effectiveScaleState,
+                preferences = conoscopicPreferences,
+                onPreferencesChange = onConoscopicPreferencesChange,
                 onScrub = ::scrubTo,
                 onScrubFinished = ::finishScrubbing,
                 errorMessage = playbackState.error ?: persistentPitchController.errorMessage,

@@ -1,5 +1,6 @@
 package com.acquiring.android
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -110,6 +111,7 @@ internal enum class ConoscopicColorScheme(
     )
 }
 
+@Immutable
 internal data class ConoscopicSpectralLine(
     val midiNote: Int,
     val pitchLabel: String,
@@ -126,6 +128,7 @@ internal data class ConoscopicSpectralLine(
     val phaseOffsetRad: Float = 0f
 )
 
+@Immutable
 internal data class ConoscopicOpticalState(
     val stageAngleRad: Float = 0f,
     val opticHalfAngleRad: Float = 0f,
@@ -155,13 +158,502 @@ internal data class ConoscopicOpticalState(
     val lines: List<ConoscopicSpectralLine> = emptyList()
 )
 
+@Immutable
 internal data class LinearRgb(val r: Float, val g: Float, val b: Float)
+
+/**
+ * Mutable scratch buffer mirroring [ConoscopicOpticalState] so the 60 Hz draw pass evaluates
+ * target breathing and spring smoothing with zero per-frame heap allocations (SR-11).
+ */
+internal class ConoscopicMutableOpticalState(
+    var stageAngleRad: Float = 0f,
+    var opticHalfAngleRad: Float = 0f,
+    var birefringence: Float = 0.024f,
+    var opticSign: Float = 1f,
+    var cutTiltRad: Float = 0f,
+    var cutAzimuthRad: Float = 0f,
+    var polarizerAngleRad: Float = 0f,
+    var analyzerAngleRad: Float = (PI / 2.0).toFloat(),
+    var compensatorNm: Float = 0f,
+    var opticalActivityRad: Float = 0f,
+    var dispersion: Float = 0.14f,
+    var thicknessScale: Float = 1f,
+    var bandSharpness: Float = CONOSCOPIC_CRISP_BAND_SHARPNESS,
+    var overallIntensity: Float = 1f,
+    var lines: List<ConoscopicSpectralLine> = emptyList()
+) {
+    fun copyFrom(src: ConoscopicOpticalState) {
+        stageAngleRad = src.stageAngleRad
+        opticHalfAngleRad = src.opticHalfAngleRad
+        birefringence = src.birefringence
+        opticSign = src.opticSign
+        cutTiltRad = src.cutTiltRad
+        cutAzimuthRad = src.cutAzimuthRad
+        polarizerAngleRad = src.polarizerAngleRad
+        analyzerAngleRad = src.analyzerAngleRad
+        compensatorNm = src.compensatorNm
+        opticalActivityRad = src.opticalActivityRad
+        dispersion = src.dispersion
+        thicknessScale = src.thicknessScale
+        bandSharpness = src.bandSharpness
+        overallIntensity = src.overallIntensity
+        lines = src.lines
+    }
+
+    fun toImmutable(): ConoscopicOpticalState = ConoscopicOpticalState(
+        stageAngleRad = stageAngleRad,
+        opticHalfAngleRad = opticHalfAngleRad,
+        birefringence = birefringence,
+        opticSign = opticSign,
+        cutTiltRad = cutTiltRad,
+        cutAzimuthRad = cutAzimuthRad,
+        polarizerAngleRad = polarizerAngleRad,
+        analyzerAngleRad = analyzerAngleRad,
+        compensatorNm = compensatorNm,
+        opticalActivityRad = opticalActivityRad,
+        dispersion = dispersion,
+        thicknessScale = thicknessScale,
+        bandSharpness = bandSharpness,
+        overallIntensity = overallIntensity,
+        lines = lines
+    )
+}
+
+/**
+ * Reusable CPU-hoisted optical frame parameters shared by both the AGSL GPU renderer and the
+ * API 26-32 software renderer:
+ * - Precomputes the exact orthogonal lab-to-crystal rotation matrix `M = Rz(phi) Ry(-tilt) Rz(-phi-stage)`
+ *   (and its transpose `M^T` for the inverse slow-axis projection) once per frame
+ * - Precomputes polarizer/analyzer double-angle trig and per-line dispersion/gyrotropy/compensator
+ *   coefficients only when spectral lines, dispersion, or compensator change
+ */
+internal class ConoscopicPreparedFrame {
+    // Orthogonal lab -> crystal rotation matrix M columns (M^T projects slowXtal back to lab XY)
+    var m00 = 1f; var m10 = 0f; var m20 = 0f
+    var m01 = 0f; var m11 = 1f; var m21 = 0f
+    var m02 = 0f; var m12 = 0f; var m22 = 1f
+
+    var sinV = 0f
+    var cosV = 1f
+    var gammaCoeff = 0f
+    var opticalActivity = 0f
+
+    var cosP = 1f
+    var sinP = 0f
+    var cosA = 0f
+    var sinA = 1f
+    var cosAPDiff = 0f
+    var sinAPDiff = 1f
+    var cosAPDiff2 = 0f
+    var cosAPSum = 0f
+    var sinAPSum = 1f
+
+    var sharpness = CONOSCOPIC_CRISP_BAND_SHARPNESS
+    var sepMix = 1f
+    var overallIntensity = 1f
+    var hasCompensator = false
+    var maxFreqTHz = CONOSCOPIC_REF_FREQ_THZ
+
+    var lineCount = 0
+    val lineGammaScale = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val lineRhoScale = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val weight = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val linePeakWeight = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val colorR = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val colorG = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val colorB = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val phaseOffset = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val compCos = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val compSin = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+
+    private var cachedLines: List<ConoscopicSpectralLine>? = null
+    private var cachedLineCount = -1
+    private var cachedDispersion = Float.NaN
+    private var cachedCompensatorNm = Float.NaN
+
+    /**
+     * Populates frame constants from [state]. Returns `true` if spectral-line arrays changed
+     * since the previous call (used by AGSL renderer to skip redundant JNI array uploads).
+     */
+    fun prepare(state: ConoscopicMutableOpticalState): Boolean = prepare(
+        stageAngleRad = state.stageAngleRad,
+        opticHalfAngleRad = state.opticHalfAngleRad,
+        birefringence = state.birefringence,
+        opticSign = state.opticSign,
+        cutTiltRad = state.cutTiltRad,
+        cutAzimuthRad = state.cutAzimuthRad,
+        polarizerAngleRad = state.polarizerAngleRad,
+        analyzerAngleRad = state.analyzerAngleRad,
+        compensatorNm = state.compensatorNm,
+        opticalActivityRad = state.opticalActivityRad,
+        dispersion = state.dispersion,
+        thicknessScale = state.thicknessScale,
+        bandSharpness = state.bandSharpness,
+        overallIntensity = state.overallIntensity,
+        lines = state.lines
+    )
+
+    fun prepare(state: ConoscopicOpticalState): Boolean = prepare(
+        stageAngleRad = state.stageAngleRad,
+        opticHalfAngleRad = state.opticHalfAngleRad,
+        birefringence = state.birefringence,
+        opticSign = state.opticSign,
+        cutTiltRad = state.cutTiltRad,
+        cutAzimuthRad = state.cutAzimuthRad,
+        polarizerAngleRad = state.polarizerAngleRad,
+        analyzerAngleRad = state.analyzerAngleRad,
+        compensatorNm = state.compensatorNm,
+        opticalActivityRad = state.opticalActivityRad,
+        dispersion = state.dispersion,
+        thicknessScale = state.thicknessScale,
+        bandSharpness = state.bandSharpness,
+        overallIntensity = state.overallIntensity,
+        lines = state.lines
+    )
+
+    fun prepare(
+        stageAngleRad: Float,
+        opticHalfAngleRad: Float,
+        birefringence: Float,
+        opticSign: Float,
+        cutTiltRad: Float,
+        cutAzimuthRad: Float,
+        polarizerAngleRad: Float,
+        analyzerAngleRad: Float,
+        compensatorNm: Float,
+        opticalActivityRad: Float,
+        dispersion: Float,
+        thicknessScale: Float,
+        bandSharpness: Float,
+        overallIntensity: Float,
+        lines: List<ConoscopicSpectralLine>
+    ): Boolean {
+        val cSt = cos(stageAngleRad)
+        val sSt = sin(stageAngleRad)
+        val cPhi = cos(cutAzimuthRad)
+        val sPhi = sin(cutAzimuthRad)
+        val cT = cos(cutTiltRad)
+        val sT = sin(cutTiltRad)
+
+        // a = cutAzimuthRad + stageAngleRad
+        val cAng = cPhi * cSt - sPhi * sSt
+        val sAng = sPhi * cSt + cPhi * sSt
+
+        m00 = cAng * cT * cPhi + sAng * sPhi
+        m10 = cAng * cT * sPhi - sAng * cPhi
+        m20 = cAng * sT
+
+        m01 = sAng * cT * cPhi - cAng * sPhi
+        m11 = sAng * cT * sPhi + cAng * cPhi
+        m21 = sAng * sT
+
+        m02 = -sT * cPhi
+        m12 = -sT * sPhi
+        m22 = cT
+
+        sinV = sin(opticHalfAngleRad)
+        cosV = cos(opticHalfAngleRad)
+        gammaCoeff = opticSign * CONOSCOPIC_THICKNESS_NM * thicknessScale * birefringence
+        opticalActivity = opticalActivityRad
+
+        cosP = cos(polarizerAngleRad)
+        sinP = sin(polarizerAngleRad)
+        cosA = cos(analyzerAngleRad)
+        sinA = sin(analyzerAngleRad)
+        cosAPDiff = cosA * cosP + sinA * sinP
+        sinAPDiff = sinA * cosP - cosA * sinP
+        cosAPDiff2 = cosAPDiff * cosAPDiff
+        cosAPSum = cosA * cosP - sinA * sinP
+        sinAPSum = sinA * cosP + cosA * sinP
+
+        sharpness = bandSharpness.coerceIn(1f, 4f)
+        sepMix = ((sharpness - 1f) / 1.8f).coerceIn(0f, 1f)
+        this.overallIntensity = overallIntensity
+        hasCompensator = abs(compensatorNm) > 1e-3f
+
+        val count = minOf(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
+        val linesDirty = cachedLines !== lines ||
+            cachedLineCount != count ||
+            cachedDispersion != dispersion ||
+            cachedCompensatorNm != compensatorNm
+
+        if (linesDirty) {
+            cachedLines = lines
+            cachedLineCount = count
+            cachedDispersion = dispersion
+            cachedCompensatorNm = compensatorNm
+            lineCount = count
+            val countF = count.coerceAtLeast(1).toFloat()
+            val twoPiOverC = (2.0 * PI / SPEED_OF_LIGHT_NM_THZ.toDouble()).toFloat()
+            val piOverC = (PI / SPEED_OF_LIGHT_NM_THZ.toDouble()).toFloat()
+            var peakFreq = 0f
+            for (i in 0 until CONOSCOPIC_MAX_SPECTRAL_LINES) {
+                if (i < count) {
+                    val line = lines[i]
+                    val freq = line.opticalFrequencyTHz
+                    if (freq > peakFreq) peakFreq = freq
+                    val dispFactor = 1f + dispersion * (freq - CONOSCOPIC_REF_FREQ_THZ) / 220f
+                    lineGammaScale[i] = twoPiOverC * freq * dispFactor
+                    val freqRatio = freq / CONOSCOPIC_REF_FREQ_THZ
+                    lineRhoScale[i] = 2f * freqRatio * freqRatio
+                    val w = line.weight
+                    weight[i] = w
+                    linePeakWeight[i] = if (w > 0f) sqrt(w * countF) else 0f
+                    colorR[i] = line.linearR
+                    colorG[i] = line.linearG
+                    colorB[i] = line.linearB
+                    phaseOffset[i] = line.phaseOffsetRad
+                    if (hasCompensator) {
+                        val halfComp = piOverC * compensatorNm * freq
+                        compCos[i] = cos(halfComp)
+                        compSin[i] = sin(halfComp)
+                    } else {
+                        compCos[i] = 1f
+                        compSin[i] = 0f
+                    }
+                } else {
+                    lineGammaScale[i] = 0f
+                    lineRhoScale[i] = 0f
+                    weight[i] = 0f
+                    linePeakWeight[i] = 0f
+                    colorR[i] = 0f
+                    colorG[i] = 0f
+                    colorB[i] = 0f
+                    phaseOffset[i] = 0f
+                    compCos[i] = 1f
+                    compSin[i] = 0f
+                }
+            }
+            maxFreqTHz = if (peakFreq > 0f) peakFreq else CONOSCOPIC_REF_FREQ_THZ
+        }
+        return linesDirty
+    }
+
+    /**
+     * Exact CPU evaluation using the precomputed orthogonal matrix `M` and double-angle Jones
+     * algebra — mathematically identical to [ConoscopicOptics.evaluatePixelArgb] and the AGSL shader.
+     */
+    fun evaluatePixelArgbFast(u: Float, v: Float, showCrosshairs: Boolean): Int {
+        val r2 = u * u + v * v
+        if (r2 > 1.0f) return 0x00000000
+        val r = sqrt(r2)
+        val edgeAlpha = fastSmoothstep(1.0f, 0.978f, r)
+
+        if (lineCount <= 0) {
+            var c = 0f
+            if (showCrosshairs) {
+                val axisDist = minOf(abs(u), abs(v))
+                c = (1f - fastSmoothstep(0.003f, 0.010f, axisDist)) * 0.18f
+            }
+            val aInt = (edgeAlpha * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val cInt = (c * 255f + 0.5f).toInt().coerceIn(0, 255)
+            return (aInt shl 24) or (cInt shl 16) or (cInt shl 8) or cInt
+        }
+
+        val k = CONOSCOPIC_NUMERICAL_APERTURE / CONOSCOPIC_MEAN_REFRACTIVE_INDEX
+        val sxLab = u * k
+        val syLab = v * k
+        val szLab = sqrt(max(1f - sxLab * sxLab - syLab * syLab, 1e-4f))
+
+        val sx = m00 * sxLab + m01 * syLab + m02 * szLab
+        val sy = m10 * sxLab + m11 * syLab + m12 * szLab
+        val sz = m20 * sxLab + m21 * syLab + m22 * szLab
+
+        val dot1 = (sx * sinV + sz * cosV).coerceIn(-1f, 1f)
+        val dot2 = (-sx * sinV + sz * cosV).coerceIn(-1f, 1f)
+        val sin1 = sqrt(max(0f, 1f - dot1 * dot1))
+        val sin2 = sqrt(max(0f, 1f - dot2 * dot2))
+
+        val baseGammaNm = gammaCoeff * sin1 * sin2 / szLab
+        val axialFactor = max(abs(dot1), abs(dot2)) * sz / szLab
+        val effectiveRho = opticalActivity * axialFactor
+        val melatopeMask = fastSmoothstep(0f, 220f, abs(baseGammaNm))
+
+        val p1x = sinV - sx * dot1
+        val p1y = -sy * dot1
+        val p1z = cosV - sz * dot1
+        val len1 = sqrt(p1x * p1x + p1y * p1y + p1z * p1z)
+
+        val p2x = -sinV - sx * dot2
+        val p2y = -sy * dot2
+        val p2z = cosV - sz * dot2
+        val len2 = sqrt(p2x * p2x + p2y * p2y + p2z * p2z)
+
+        var slowX = 0f
+        var slowY = 1f
+        var slowZ = 0f
+        if (len1 > 1e-5f && len2 > 1e-5f) {
+            val u1x = p1x / len1; val u1y = p1y / len1; val u1z = p1z / len1
+            val u2x = p2x / len2; val u2y = p2y / len2; val u2z = p2z / len2
+            val bpx = u1x + u2x; val bpy = u1y + u2y; val bpz = u1z + u2z
+            val lenPlus = sqrt(bpx * bpx + bpy * bpy + bpz * bpz)
+            if (lenPlus > 1e-4f) {
+                slowX = bpx / lenPlus; slowY = bpy / lenPlus; slowZ = bpz / lenPlus
+            } else {
+                val bmx = u1x - u2x; val bmy = u1y - u2y; val bmz = u1z - u2z
+                val cx = sy * bmz - sz * bmy
+                val cy = sz * bmx - sx * bmz
+                val cz = sx * bmy - sy * bmx
+                val cLen = sqrt(cx * cx + cy * cy + cz * cz)
+                if (cLen > 1e-5f) {
+                    slowX = cx / cLen; slowY = cy / cLen; slowZ = cz / cLen
+                }
+            }
+        }
+
+        // Exact M^T * slowXtal
+        val labX = m00 * slowX + m10 * slowY + m20 * slowZ
+        val labY = m01 * slowX + m11 * slowY + m21 * slowZ
+        val labLen2 = labX * labX + labY * labY
+        val cos2Psi: Float
+        val sin2Psi: Float
+        if (labLen2 > 1e-12f) {
+            val invLen2 = 1f / labLen2
+            cos2Psi = (labX * labX - labY * labY) * invLen2
+            sin2Psi = (2f * labX * labY) * invLen2
+        } else {
+            cos2Psi = 1f
+            sin2Psi = 0f
+        }
+        val cosAP2Psi = cosAPSum * cos2Psi + sinAPSum * sin2Psi
+        val cosAP2Psi2 = cosAP2Psi * cosAP2Psi
+        val cosP2Psi = cosP * cos2Psi + sinP * sin2Psi
+        val sinP2Psi = sinP * cos2Psi - cosP * sin2Psi
+        val hasRho = abs(effectiveRho) > 1e-4f
+        val useCrisp = sepMix > 1e-4f
+
+        var accAddR = 0f; var accAddG = 0f; var accAddB = 0f
+        var accDomR = 0f; var accDomG = 0f; var accDomB = 0f
+        var sumDomWeight = 0f
+        var maxIntensity = 0f
+
+        for (i in 0 until lineCount) {
+            val w = weight[i]
+            if (w <= 0f) continue
+            val delta = baseGammaNm * lineGammaScale[i] + phaseOffset[i] * melatopeMask
+            val t: Float = if (!hasCompensator) {
+                if (!hasRho) {
+                    val sH = sin(0.5f * delta)
+                    val sH2 = sH * sH
+                    (cosAPDiff2 + (cosAP2Psi2 - cosAPDiff2) * sH2).coerceIn(0f, 1f)
+                } else {
+                    val twoRho = effectiveRho * lineRhoScale[i]
+                    val totalDelta = sqrt(delta * delta + twoRho * twoRho)
+                    val halfTotal = 0.5f * totalDelta
+                    val cH = cos(halfTotal)
+                    val sinc = if (totalDelta > 1e-4f) sin(halfTotal) / totalDelta else 0.5f
+                    val outRe = cosAPDiff * cH + sinAPDiff * (twoRho * sinc)
+                    val outIm = cosAP2Psi * (delta * sinc)
+                    (outRe * outRe + outIm * outIm).coerceIn(0f, 1f)
+                }
+            } else {
+                val cH: Float
+                val kDel: Float
+                val kRho: Float
+                if (!hasRho) {
+                    val halfD = 0.5f * delta
+                    cH = cos(halfD)
+                    kDel = sin(halfD)
+                    kRho = 0f
+                } else {
+                    val twoRho = effectiveRho * lineRhoScale[i]
+                    val totalDelta = sqrt(delta * delta + twoRho * twoRho)
+                    val halfTotal = 0.5f * totalDelta
+                    cH = cos(halfTotal)
+                    val sinc = if (totalDelta > 1e-4f) sin(halfTotal) / totalDelta else 0.5f
+                    kDel = delta * sinc
+                    kRho = twoRho * sinc
+                }
+                val exRe = cosP * cH - sinP * kRho
+                val eyRe = sinP * cH + cosP * kRho
+                val exIm = cosP2Psi * kDel
+                val eyIm = -sinP2Psi * kDel
+                val cC = compCos[i]
+                val sC = compSin[i]
+                val exOutRe = exRe * cC - eyIm * sC
+                val exOutIm = exIm * cC + eyRe * sC
+                val eyOutRe = eyRe * cC - exIm * sC
+                val eyOutIm = eyIm * cC + exRe * sC
+                val outRe = exOutRe * cosA + eyOutRe * sinA
+                val outIm = exOutIm * cosA + eyOutIm * sinA
+                (outRe * outRe + outIm * outIm).coerceIn(0f, 1f)
+            }
+
+            val cr = colorR[i]; val cg = colorG[i]; val cb = colorB[i]
+            val contrib = t * w
+            accAddR += cr * contrib
+            accAddG += cg * contrib
+            accAddB += cb * contrib
+
+            if (useCrisp) {
+                val tSharp = max(t, 1e-5f).pow(sharpness)
+                val dw = tSharp * w
+                accDomR += cr * dw
+                accDomG += cg * dw
+                accDomB += cb * dw
+                sumDomWeight += dw
+                val peakBoost = tSharp * linePeakWeight[i]
+                if (peakBoost > maxIntensity) maxIntensity = peakBoost
+            }
+        }
+
+        val blendedR: Float
+        val blendedG: Float
+        val blendedB: Float
+        if (useCrisp) {
+            val crispScale = if (sumDomWeight > 1e-5f) {
+                (maxIntensity * 1.18f).coerceIn(0f, 1.75f) / sumDomWeight * 1.38f
+            } else {
+                0f
+            }
+            val addScale = 1.95f * (1f - sepMix)
+            blendedR = accAddR * addScale + accDomR * crispScale * sepMix
+            blendedG = accAddG * addScale + accDomG * crispScale * sepMix
+            blendedB = accAddB * addScale + accDomB * crispScale * sepMix
+        } else {
+            blendedR = accAddR * 1.95f
+            blendedG = accAddG * 1.95f
+            blendedB = accAddB * 1.95f
+        }
+
+        val env = overallIntensity * (1f - 0.12f * r2)
+        var outR = fastToneMap(blendedR * env)
+        var outG = fastToneMap(blendedG * env)
+        var outB = fastToneMap(blendedB * env)
+
+        if (showCrosshairs) {
+            val axisDist = minOf(abs(u), abs(v))
+            val hair = (1f - fastSmoothstep(0.003f, 0.010f, axisDist)) * 0.18f
+            outR = (outR + hair).coerceAtMost(1f)
+            outG = (outG + hair).coerceAtMost(1f)
+            outB = (outB + hair).coerceAtMost(1f)
+        }
+
+        val aInt = (edgeAlpha * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val rInt = (outR * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val gInt = (outG * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val bInt = (outB * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (aInt shl 24) or (rInt shl 16) or (gInt shl 8) or bInt
+    }
+
+    private fun fastToneMap(linear: Float): Float {
+        val clamped = linear.coerceAtLeast(0f)
+        val mapped = clamped / (1f + 0.28f * clamped)
+        return mapped.coerceIn(0f, 1f).pow(1f / 2.2f)
+    }
+
+    private fun fastSmoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
 
 /**
  * Optical and harmonic profile for an active musical mode (all 9 modes in `MusicTheory.SCALE_INTERVALS`
  * plus `ionian`/`aeolian` aliases), unifying modal brightness, characteristic tendency degrees,
  * default optic sign, and leading-tone semantics across all color schemes and crystal geometry.
  */
+@Immutable
 internal data class ConoscopicModalProfile(
     val canonicalScale: String,
     val brightnessSteps: Float,

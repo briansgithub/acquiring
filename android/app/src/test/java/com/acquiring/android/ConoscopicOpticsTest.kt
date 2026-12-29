@@ -508,4 +508,88 @@ class ConoscopicOpticsTest {
         assertTrue("Minor b3 should shift noticeably warmer/redder than Major 3", abs(deg3Maj.g - deg3Min.g) + abs(deg3Maj.r - deg3Min.r) > 0.10f)
         assertTrue("Lydian #4 should shift noticeably bluer than Major 4", deg4Lyd.b > deg4Maj.b + 0.15f)
     }
+
+    @Test
+    fun preparedFrameFastMathMatchesReferenceEvaluatePixelArgbAcrossAllModes() {
+        val triadLines = listOf(
+            ConoscopicOptics.makeSpectralLine(60, 0.36f, ConoscopicFrequencyMode.OCTAVE_FOLDED, scheme = ConoscopicColorScheme.CONSONANCE, semitonesFromTonic = 0).copy(phaseOffsetRad = 0f),
+            ConoscopicOptics.makeSpectralLine(64, 0.32f, ConoscopicFrequencyMode.OCTAVE_FOLDED, scheme = ConoscopicColorScheme.CONSONANCE, semitonesFromTonic = 4).copy(phaseOffsetRad = 1.047f),
+            ConoscopicOptics.makeSpectralLine(67, 0.32f, ConoscopicFrequencyMode.OCTAVE_FOLDED, scheme = ConoscopicColorScheme.CONSONANCE, semitonesFromTonic = 7).copy(phaseOffsetRad = 2.094f)
+        )
+        val mlLines = ConoscopicOptics.buildMichelLevyContinuum(triadLines)
+        val monoLines = listOf(triadLines.first().copy(weight = 1f))
+        val lineSets = listOf(emptyList(), monoLines, triadLines, mlLines)
+        val compensators = listOf(0f, 530f, 137.5f)
+        val analyzers = listOf((PI / 2.0).toFloat(), 0f)
+        val gyrotropies = listOf(0f, 0.72f, -0.55f)
+        val signs = listOf(1f, -1f)
+        val sharpnesses = listOf(CONOSCOPIC_BLEND_BAND_SHARPNESS, CONOSCOPIC_CRISP_BAND_SHARPNESS)
+        val samplePoints = listOf(
+            0f to 0f,
+            0.35f to 0f,
+            0f to -0.45f,
+            0.42f to 0.38f,
+            -0.62f to 0.51f,
+            0.18f to -0.88f,
+            0.85f to 0.85f // outside unit circle
+        )
+
+        val prepared = ConoscopicPreparedFrame()
+        val scratchRay = FloatArray(3)
+        var checked = 0
+
+        for (lines in lineSets) {
+            for (compNm in compensators) {
+                for (anaAngle in analyzers) {
+                    for (rho in gyrotropies) {
+                        val sign = signs[checked % signs.size]
+                        val sharpness = sharpnesses[(checked / 2) % sharpnesses.size]
+                        val state = ConoscopicOpticalState(
+                            stageAngleRad = 0.83f,
+                            opticHalfAngleRad = if (checked % 3 == 0) 0f else 0.39f,
+                            birefringence = 0.048f,
+                            opticSign = sign,
+                            cutTiltRad = if (checked % 2 == 0) 0.31f else 0f,
+                            cutAzimuthRad = 1.17f,
+                            polarizerAngleRad = 0f,
+                            analyzerAngleRad = anaAngle,
+                            compensatorNm = compNm,
+                            opticalActivityRad = rho,
+                            dispersion = 0.21f,
+                            thicknessScale = 1.14f,
+                            bandSharpness = sharpness,
+                            overallIntensity = 1.05f,
+                            lines = lines
+                        )
+                        prepared.prepare(state)
+                        for ((u, v) in samplePoints) {
+                            val showCrosshairs = (checked % 2 == 0)
+                            val expected = ConoscopicOptics.evaluatePixelArgb(
+                                u = u,
+                                v = v,
+                                state = state,
+                                showCrosshairs = showCrosshairs,
+                                scratchRay = scratchRay
+                            )
+                            val actual = prepared.evaluatePixelArgbFast(
+                                u = u,
+                                v = v,
+                                showCrosshairs = showCrosshairs
+                            )
+                            val dA = abs(((expected ushr 24) and 0xFF) - ((actual ushr 24) and 0xFF))
+                            val dR = abs(((expected ushr 16) and 0xFF) - ((actual ushr 16) and 0xFF))
+                            val dG = abs(((expected ushr 8) and 0xFF) - ((actual ushr 8) and 0xFF))
+                            val dB = abs((expected and 0xFF) - (actual and 0xFF))
+                            assertTrue(
+                                "Pixel mismatch at ($u,$v) comp=$compNm ana=$anaAngle rho=$rho lines=${lines.size}: exp=${expected.toString(16)} act=${actual.toString(16)}",
+                                dA <= 1 && dR <= 1 && dG <= 1 && dB <= 1
+                            )
+                        }
+                        checked++
+                    }
+                }
+            }
+        }
+        assertTrue("Expected exhaustive mode sweep", checked >= 72)
+    }
 }

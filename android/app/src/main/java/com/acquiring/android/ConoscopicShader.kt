@@ -13,149 +13,68 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.abs
 
 /**
- * AGSL fragment shader reproducing [ConoscopicOptics.evaluatePixelArgb] on the GPU
- * (Android 13+ / API 33+) with rotated-grid 2x2 supersampling:
- * - Abbe-sine + Snell refraction into a 0.24 mm optical crystal slab
- * - Bertin biaxial retardation with Cauchy birefringence dispersion
- * - Biot-Fresnel eigen-vibration bisector
- * - Exact unitary SU(2) gyrotropic Jones matrix (quartz Airy spirals with Biot nu^2 dispersion)
- * - Optional 45-degree compensator plate (lambda gypsum / quarter-wave mica)
- * - High-finesse sharpened hue-demixed ribbons with melatope-safe phase stagger for discrete
- *   scale-degree color clarity (`uBandSharpness > 1`), seamlessly blending to pure classical
- *   additive interference (`uBandSharpness = 1`) for Blend & Michel-Levy modes
+ * Optimized AGSL fragment shader reproducing [ConoscopicOptics.evaluatePixelArgb] on the GPU
+ * (Android 13+ / API 33+):
+ * - Frame-constant orthogonal rotation matrix `M` (`uMCol0..2`) and transpose `M^T` hoisted to CPU
+ * - Exact double-angle Jones reduction (`cos 2psi`, `sin 2psi`) eliminating `atan` and 6 trig calls/line
+ * - Fast closed-form no-compensator & no-gyrotropy paths plus exact 4-line collapsed compensator
+ * - Loop early-exit (`break`), Blend/Michel-Levy `pow` skip, FP16 (`half3`) color accumulation
+ * - Analytic gradient-adaptive supersampling (`1x` -> `2-tap` -> `2x2 RGSS` on dense outer rings)
  */
 internal const val CONOSCOPIC_AGSL_SHADER = """
 uniform float2 uResolution;
-uniform float uStageAngle;
-uniform float uOpticHalfAngle;
-uniform float uBirefringence;
-uniform float uOpticSign;
-uniform float uCutTilt;
-uniform float uCutAzimuth;
-uniform float uPolarizerAngle;
-uniform float uAnalyzerAngle;
-uniform float uCompensatorNm;
-uniform float uOpticalActivity;
-uniform float uDispersion;
-uniform float uThicknessScale;
-uniform float uBandSharpness;
-uniform float uOverallIntensity;
-uniform float uShowCrosshairs;
+uniform float3 uMCol0;
+uniform float3 uMCol1;
+uniform float3 uMCol2;
+// (sinV, cosV, gammaCoeff, opticalActivity)
+uniform float4 uOpticParams;
+// (cos(A-P), sin(A-P), cos(A+P), sin(A+P))
+uniform float4 uPolarParams;
+// (cosP, sinP, cosA, sinA)
+uniform float4 uPolAnaCosSin;
+// (sharpness, sepMix, overallIntensity, fringeRate)
+uniform float4 uExtraParams;
+// (showCrosshairs, hasCompensator)
+uniform float2 uFlags;
 uniform int uLineCount;
-uniform float uFreqTHz[8];
+uniform float uLineGammaScale[8];
+uniform float uLineRhoScale[8];
 uniform float uWeight[8];
+uniform float uLinePeakWeight[8];
 uniform float uColorR[8];
 uniform float uColorG[8];
 uniform float uColorB[8];
 uniform float uPhaseOffset[8];
+uniform float uCompCos[8];
+uniform float uCompSin[8];
 
-const float PI = 3.14159265;
-const float SPEED_OF_LIGHT_NM_THZ = 299792.458;
-const float THICKNESS_NM = 240000.0;
-const float REF_FREQ_THZ = 550.0;
 const float NA_OVER_N = 0.85 / 1.55;
-const float INV_SQRT2 = 0.70710677;
+const float NA_OVER_N_SQ = NA_OVER_N * NA_OVER_N;
 
-float jonesTransmission(
-    float slowAzimuth,
-    float gammaNm,
-    float compNm,
-    float freqTHz,
-    float polAngle,
-    float anaAngle,
-    float optActRad,
-    float phaseOffsetRad
-) {
-    float delta = 2.0 * PI * gammaNm * freqTHz / SPEED_OF_LIGHT_NM_THZ + phaseOffsetRad;
-    float freqRatio = freqTHz / REF_FREQ_THZ;
-    float twoRho = 2.0 * optActRad * freqRatio * freqRatio;
-
-    float totalDelta = sqrt(delta * delta + twoRho * twoRho);
-    float halfTotal = 0.5 * totalDelta;
-    float cH = cos(halfTotal);
-    float sincFactor = (totalDelta > 1e-4) ? (sin(halfTotal) / totalDelta) : 0.5;
-    float kDel = delta * sincFactor;
-    float kRho = twoRho * sincFactor;
-
-    float cosPsi = cos(slowAzimuth);
-    float sinPsi = sin(slowAzimuth);
-    float cosPP = cos(polAngle - slowAzimuth);
-    float sinPP = sin(polAngle - slowAzimuth);
-
-    float esRe = cosPP * cH - sinPP * kRho;
-    float esIm = cosPP * kDel;
-    float efRe = sinPP * cH + cosPP * kRho;
-    float efIm = -sinPP * kDel;
-
-    float exRe = esRe * cosPsi - efRe * sinPsi;
-    float exIm = esIm * cosPsi - efIm * sinPsi;
-    float eyRe = esRe * sinPsi + efRe * cosPsi;
-    float eyIm = esIm * sinPsi + efIm * cosPsi;
-
-    if (abs(compNm) > 0.001) {
-        float halfComp = PI * compNm * freqTHz / SPEED_OF_LIGHT_NM_THZ;
-        float cC = cos(halfComp);
-        float sC = sin(halfComp);
-
-        float csInRe = (exRe + eyRe) * INV_SQRT2;
-        float csInIm = (exIm + eyIm) * INV_SQRT2;
-        float cfInRe = (-exRe + eyRe) * INV_SQRT2;
-        float cfInIm = (-exIm + eyIm) * INV_SQRT2;
-
-        float csOutRe = csInRe * cC - csInIm * sC;
-        float csOutIm = csInRe * sC + csInIm * cC;
-        float cfOutRe = cfInRe * cC + cfInIm * sC;
-        float cfOutIm = -cfInRe * sC + cfInIm * cC;
-
-        exRe = (csOutRe - cfOutRe) * INV_SQRT2;
-        exIm = (csOutIm - cfOutIm) * INV_SQRT2;
-        eyRe = (csOutRe + cfOutRe) * INV_SQRT2;
-        eyIm = (csOutIm + cfOutIm) * INV_SQRT2;
-    }
-
-    float cosA = cos(anaAngle);
-    float sinA = sin(anaAngle);
-    float outRe = exRe * cosA + eyRe * sinA;
-    float outIm = exIm * cosA + eyIm * sinA;
-    return clamp(outRe * outRe + outIm * outIm, 0.0, 1.0);
-}
-
-float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi, float sinPhi, float cosTilt, float sinTilt, float sinV, float cosV) {
+half3 sampleConoscopicLinear(float2 uv) {
     float r2 = dot(uv, uv);
     if (r2 > 1.0) {
-        return float3(0.0);
+        return half3(0.0);
     }
 
     float sxLab = uv.x * NA_OVER_N;
     float syLab = uv.y * NA_OVER_N;
     float szLab = sqrt(max(1.0 - sxLab * sxLab - syLab * syLab, 0.0001));
 
-    // 1. Undo stage rotation
-    float3 s1 = float3(
-        sxLab * cosSt + syLab * sinSt,
-        -sxLab * sinSt + syLab * cosSt,
-        szLab
-    );
-
-    // 2. Apply crystal cut tilt
-    float tx0 = s1.x * cosPhi + s1.y * sinPhi;
-    float ty0 = -s1.x * sinPhi + s1.y * cosPhi;
-    float tz0 = s1.z;
-
-    float tx1 = tx0 * cosTilt - tz0 * sinTilt;
-    float ty1 = ty0;
-    float tz1 = tx0 * sinTilt + tz0 * cosTilt;
-
-    float3 sXtal = float3(
-        tx1 * cosPhi - ty1 * sinPhi,
-        tx1 * sinPhi + ty1 * cosPhi,
-        tz1
-    );
+    // 1+2. Combined stage rotation + crystal cut tilt via CPU-hoisted orthogonal matrix M
+    float3 sXtal = uMCol0 * sxLab + uMCol1 * syLab + uMCol2 * szLab;
 
     // 3. Optic axes and Bertin/Mallard retardation
+    float sinV = uOpticParams.x;
+    float cosV = uOpticParams.y;
     float3 a1 = float3(sinV, 0.0, cosV);
     float3 a2 = float3(-sinV, 0.0, cosV);
 
@@ -164,9 +83,9 @@ float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi,
     float sin1 = sqrt(max(0.0, 1.0 - dot1 * dot1));
     float sin2 = sqrt(max(0.0, 1.0 - dot2 * dot2));
 
-    float baseGammaNm = uOpticSign * THICKNESS_NM * uThicknessScale * uBirefringence * sin1 * sin2 / szLab;
+    float baseGammaNm = uOpticParams.z * sin1 * sin2 / szLab;
     float axialFactor = max(abs(dot1), abs(dot2)) * sXtal.z / szLab;
-    float effectiveRho = uOpticalActivity * axialFactor;
+    float effectiveRho = uOpticParams.w * axialFactor;
     float melatopeMask = smoothstep(0.0, 220.0, abs(baseGammaNm));
 
     // 4. Biot-Fresnel eigen-vibration azimuth
@@ -193,66 +112,126 @@ float3 sampleConoscopicLinear(float2 uv, float cosSt, float sinSt, float cosPhi,
         }
     }
 
-    // 5. Transform slow vector back into lab XY plane
-    float rx0 = slowXtal.x * cosPhi + slowXtal.y * sinPhi;
-    float ry0 = -slowXtal.x * sinPhi + slowXtal.y * cosPhi;
-    float rz0 = slowXtal.z;
+    // 5. Transform slow vector back into lab XY plane via exact transpose M^T
+    float labX = dot(uMCol0, slowXtal);
+    float labY = dot(uMCol1, slowXtal);
+    float labLen2 = labX * labX + labY * labY;
+    float cos2Psi = 1.0;
+    float sin2Psi = 0.0;
+    if (labLen2 > 1e-12) {
+        float invLen2 = 1.0 / labLen2;
+        cos2Psi = (labX * labX - labY * labY) * invLen2;
+        sin2Psi = (2.0 * labX * labY) * invLen2;
+    }
 
-    float rx1 = rx0 * cosTilt + rz0 * sinTilt;
-    float ry1 = ry0;
+    float cosAPDiff = uPolarParams.x;
+    float sinAPDiff = uPolarParams.y;
+    float cosAPDiff2 = cosAPDiff * cosAPDiff;
+    float cosAP2Psi = uPolarParams.z * cos2Psi + uPolarParams.w * sin2Psi;
+    float cosAP2Psi2 = cosAP2Psi * cosAP2Psi;
 
-    float r1x = rx1 * cosPhi - ry1 * sinPhi;
-    float r1y = rx1 * sinPhi + ry1 * cosPhi;
+    bool hasComp = uFlags.y > 0.5;
+    bool hasRho = abs(effectiveRho) > 1e-4;
+    float cosP = uPolAnaCosSin.x;
+    float sinP = uPolAnaCosSin.y;
+    float cosA = uPolAnaCosSin.z;
+    float sinA = uPolAnaCosSin.w;
+    float cosP2Psi = cosP * cos2Psi + sinP * sin2Psi;
+    float sinP2Psi = sinP * cos2Psi - cosP * sin2Psi;
 
-    float labX = r1x * cosSt - r1y * sinSt;
-    float labY = r1x * sinSt + r1y * cosSt;
-    float slowAzimuth = atan(labY, labX);
+    // 6. Spectral summation + sharpened dominant-hue demixing
+    float sharpness = uExtraParams.x;
+    float sepMix = uExtraParams.y;
+    bool useCrisp = sepMix > 1e-4;
 
-    // 6. Spectral summation + sharpened dominant-hue demixing for crisp discrete scale-degree ribbons
-    float sharpness = clamp(uBandSharpness, 1.0, 4.0);
-    float sepMix = clamp((sharpness - 1.0) / 1.8, 0.0, 1.0);
-    float countF = max(float(uLineCount), 1.0);
-
-    float3 accAdd = float3(0.0);
-    float3 accDom = float3(0.0);
-    float sumDomWeight = 0.0;
-    float maxIntensity = 0.0;
+    half3 accAdd = half3(0.0);
+    half3 accDom = half3(0.0);
+    half sumDomWeight = half(0.0);
+    half maxIntensity = half(0.0);
 
     for (int i = 0; i < 8; i++) {
-        if (i < uLineCount) {
-            float w = uWeight[i];
-            if (w > 0.0) {
-                float freq = uFreqTHz[i];
-                float dispFactor = 1.0 + uDispersion * (freq - REF_FREQ_THZ) / 220.0;
-                float t = jonesTransmission(
-                    slowAzimuth,
-                    baseGammaNm * dispFactor,
-                    uCompensatorNm,
-                    freq,
-                    uPolarizerAngle,
-                    uAnalyzerAngle,
-                    effectiveRho,
-                    uPhaseOffset[i] * melatopeMask
-                );
-                float3 col = float3(uColorR[i], uColorG[i], uColorB[i]);
-                accAdd += col * (t * w);
+        if (i >= uLineCount) {
+            break;
+        }
+        float w = uWeight[i];
+        if (w > 0.0) {
+            float delta = baseGammaNm * uLineGammaScale[i] + uPhaseOffset[i] * melatopeMask;
+            float t;
+            if (!hasComp) {
+                if (!hasRho) {
+                    float sH = sin(0.5 * delta);
+                    float sH2 = sH * sH;
+                    t = clamp(cosAPDiff2 + (cosAP2Psi2 - cosAPDiff2) * sH2, 0.0, 1.0);
+                } else {
+                    float twoRho = effectiveRho * uLineRhoScale[i];
+                    float totalDelta = sqrt(delta * delta + twoRho * twoRho);
+                    float halfTotal = 0.5 * totalDelta;
+                    float cH = cos(halfTotal);
+                    float sincFactor = (totalDelta > 1e-4) ? (sin(halfTotal) / totalDelta) : 0.5;
+                    float outRe = cosAPDiff * cH + sinAPDiff * (twoRho * sincFactor);
+                    float outIm = cosAP2Psi * (delta * sincFactor);
+                    t = clamp(outRe * outRe + outIm * outIm, 0.0, 1.0);
+                }
+            } else {
+                float cH;
+                float kDel;
+                float kRho;
+                if (!hasRho) {
+                    float halfD = 0.5 * delta;
+                    cH = cos(halfD);
+                    kDel = sin(halfD);
+                    kRho = 0.0;
+                } else {
+                    float twoRho = effectiveRho * uLineRhoScale[i];
+                    float totalDelta = sqrt(delta * delta + twoRho * twoRho);
+                    float halfTotal = 0.5 * totalDelta;
+                    cH = cos(halfTotal);
+                    float sincFactor = (totalDelta > 1e-4) ? (sin(halfTotal) / totalDelta) : 0.5;
+                    kDel = delta * sincFactor;
+                    kRho = twoRho * sincFactor;
+                }
+                float exRe = cosP * cH - sinP * kRho;
+                float eyRe = sinP * cH + cosP * kRho;
+                float exIm = cosP2Psi * kDel;
+                float eyIm = -sinP2Psi * kDel;
 
+                float cC = uCompCos[i];
+                float sC = uCompSin[i];
+                float exOutRe = exRe * cC - eyIm * sC;
+                float exOutIm = exIm * cC + eyRe * sC;
+                float eyOutRe = eyRe * cC - exIm * sC;
+                float eyOutIm = eyIm * cC + exRe * sC;
+
+                float outRe = exOutRe * cosA + eyOutRe * sinA;
+                float outIm = exOutIm * cosA + eyOutIm * sinA;
+                t = clamp(outRe * outRe + outIm * outIm, 0.0, 1.0);
+            }
+
+            half3 col = half3(uColorR[i], uColorG[i], uColorB[i]);
+            accAdd += col * half(t * w);
+
+            if (useCrisp) {
                 float tSharp = pow(max(t, 1e-5), sharpness);
-                float dw = tSharp * w;
+                half dw = half(tSharp * w);
                 accDom += col * dw;
                 sumDomWeight += dw;
-                maxIntensity = max(maxIntensity, tSharp * sqrt(w * countF));
+                maxIntensity = max(maxIntensity, half(tSharp * uLinePeakWeight[i]));
             }
         }
     }
 
-    float3 crispColor = (sumDomWeight > 1e-5)
-        ? (accDom / sumDomWeight) * clamp(maxIntensity * 1.18, 0.0, 1.75) * 1.38
-        : float3(0.0);
-    float3 blended = mix(accAdd * 1.95, crispColor, sepMix);
+    half3 blended;
+    if (useCrisp) {
+        half3 crispColor = (sumDomWeight > half(1e-5))
+            ? (accDom / sumDomWeight) * clamp(maxIntensity * half(1.18), half(0.0), half(1.75)) * half(1.38)
+            : half3(0.0);
+        blended = mix(accAdd * half(1.95), crispColor, half(sepMix));
+    } else {
+        blended = accAdd * half(1.95);
+    }
 
-    float vignette = 1.0 - 0.12 * r2;
-    return blended * (uOverallIntensity * vignette);
+    half env = half(uExtraParams.z * (1.0 - 0.12 * r2));
+    return blended * env;
 }
 
 float3 toneMapAndGamma(float3 linearRgb) {
@@ -276,28 +255,41 @@ half4 main(float2 fragCoord) {
     float r = sqrt(r2);
     float edgeAlpha = smoothstep(1.0, 0.980, r);
 
-    float cosSt = cos(uStageAngle);
-    float sinSt = sin(uStageAngle);
-    float cosPhi = cos(uCutAzimuth);
-    float sinPhi = sin(uCutAzimuth);
-    float cosTilt = cos(uCutTilt);
-    float sinTilt = sin(uCutTilt);
-    float sinV = sin(uOpticHalfAngle);
-    float cosV = cos(uOpticHalfAngle);
+    if (uLineCount <= 0) {
+        float c = 0.0;
+        if (uFlags.x > 0.5) {
+            float axisDist = min(abs(uv.x), abs(uv.y));
+            c = (1.0 - smoothstep(0.003, 0.010, axisDist)) * 0.18;
+        }
+        return half4(half3(c * edgeAlpha), half(edgeAlpha));
+    }
 
-    // Rotated-grid 2x2 supersampling eliminates moire on high-order outer rings
-    float2 d1 = float2(0.375, 0.125) * invHalfDim;
-    float2 d2 = float2(-0.125, 0.375) * invHalfDim;
-    float3 linearAvg = 0.25 * (
-        sampleConoscopicLinear(uv + d1, cosSt, sinSt, cosPhi, sinPhi, cosTilt, sinTilt, sinV, cosV) +
-        sampleConoscopicLinear(uv - d1, cosSt, sinSt, cosPhi, sinPhi, cosTilt, sinTilt, sinV, cosV) +
-        sampleConoscopicLinear(uv + d2, cosSt, sinSt, cosPhi, sinPhi, cosTilt, sinTilt, sinV, cosV) +
-        sampleConoscopicLinear(uv - d2, cosSt, sinSt, cosPhi, sinPhi, cosTilt, sinTilt, sinV, cosV)
-    );
+    // Analytic gradient-adaptive supersampling: 1-tap in smooth inner/triad zones,
+    // 2-tap rotated AA in medium gradients, full 2x2 RGSS in dense high-order outer rings.
+    float localRate = uExtraParams.w * r / max(1.0 - NA_OVER_N_SQ * r2, 0.5);
+    half3 linearAvg;
+    if (localRate < 0.45) {
+        linearAvg = sampleConoscopicLinear(uv);
+    } else if (localRate < 0.90) {
+        float2 d1 = float2(0.375, 0.125) * invHalfDim;
+        linearAvg = half(0.5) * (
+            sampleConoscopicLinear(uv + d1) +
+            sampleConoscopicLinear(uv - d1)
+        );
+    } else {
+        float2 d1 = float2(0.375, 0.125) * invHalfDim;
+        float2 d2 = float2(-0.125, 0.375) * invHalfDim;
+        linearAvg = half(0.25) * (
+            sampleConoscopicLinear(uv + d1) +
+            sampleConoscopicLinear(uv - d1) +
+            sampleConoscopicLinear(uv + d2) +
+            sampleConoscopicLinear(uv - d2)
+        );
+    }
 
-    float3 rgb = toneMapAndGamma(linearAvg);
+    float3 rgb = toneMapAndGamma(float3(linearAvg));
 
-    if (uShowCrosshairs > 0.5) {
+    if (uFlags.x > 0.5) {
         float axisDist = min(abs(uv.x), abs(uv.y));
         float hair = (1.0 - smoothstep(0.003, 0.010, axisDist)) * 0.18;
         rgb = min(rgb + float3(hair), float3(1.0));
@@ -307,42 +299,10 @@ half4 main(float2 fragCoord) {
 }
 """
 
-private class ConoscopicUniformBuffers {
-    val freqTHz = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-    val weight = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-    val colorR = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-    val colorG = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-    val colorB = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-    val phaseOffset = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
-
-    fun fillFrom(lines: List<ConoscopicSpectralLine>): Int {
-        val count = minOf(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
-        for (i in 0 until CONOSCOPIC_MAX_SPECTRAL_LINES) {
-            if (i < count) {
-                val line = lines[i]
-                freqTHz[i] = line.opticalFrequencyTHz
-                weight[i] = line.weight
-                colorR[i] = line.linearR
-                colorG[i] = line.linearG
-                colorB[i] = line.linearB
-                phaseOffset[i] = line.phaseOffsetRad
-            } else {
-                freqTHz[i] = 550f
-                weight[i] = 0f
-                colorR[i] = 0f
-                colorG[i] = 0f
-                colorB[i] = 0f
-                phaseOffset[i] = 0f
-            }
-        }
-        return count
-    }
-}
-
 internal class ConoscopicSoftwareRenderer(private val gridSize: Int = 144) {
     private val pixels = IntArray(gridSize * gridSize)
     private val bitmap: Bitmap = Bitmap.createBitmap(gridSize, gridSize, Bitmap.Config.ARGB_8888)
-    private val scratchRay = FloatArray(3)
+    private val prepared = ConoscopicPreparedFrame()
     private val srcRect = Rect(0, 0, gridSize, gridSize)
     private val dstRect = RectF()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -351,18 +311,29 @@ internal class ConoscopicSoftwareRenderer(private val gridSize: Int = 144) {
         state: ConoscopicOpticalState,
         showCrosshairs: Boolean
     ): IntArray {
+        prepared.prepare(state)
+        return renderPreparedPixels(showCrosshairs)
+    }
+
+    fun renderPixels(
+        state: ConoscopicMutableOpticalState,
+        showCrosshairs: Boolean
+    ): IntArray {
+        prepared.prepare(state)
+        return renderPreparedPixels(showCrosshairs)
+    }
+
+    private fun renderPreparedPixels(showCrosshairs: Boolean): IntArray {
         val invHalf = 2f / gridSize.toFloat()
         var idx = 0
         for (py in 0 until gridSize) {
             val v = 1f - (py + 0.5f) * invHalf
             for (px in 0 until gridSize) {
                 val u = (px + 0.5f) * invHalf - 1f
-                pixels[idx++] = ConoscopicOptics.evaluatePixelArgb(
+                pixels[idx++] = prepared.evaluatePixelArgbFast(
                     u = u,
                     v = v,
-                    state = state,
-                    showCrosshairs = showCrosshairs,
-                    scratchRay = scratchRay
+                    showCrosshairs = showCrosshairs
                 )
             }
         }
@@ -378,6 +349,22 @@ internal class ConoscopicSoftwareRenderer(private val gridSize: Int = 144) {
     ) {
         if (width <= 0f || height <= 0f) return
         renderPixels(state, showCrosshairs)
+        drawBitmap(canvas, width, height)
+    }
+
+    fun render(
+        canvas: android.graphics.Canvas,
+        width: Float,
+        height: Float,
+        state: ConoscopicMutableOpticalState,
+        showCrosshairs: Boolean
+    ) {
+        if (width <= 0f || height <= 0f) return
+        renderPixels(state, showCrosshairs)
+        drawBitmap(canvas, width, height)
+    }
+
+    private fun drawBitmap(canvas: android.graphics.Canvas, width: Float, height: Float) {
         bitmap.setPixels(pixels, 0, gridSize, 0, 0, gridSize, gridSize)
         val side = minOf(width, height)
         val left = (width - side) * 0.5f
@@ -389,10 +376,27 @@ internal class ConoscopicSoftwareRenderer(private val gridSize: Int = 144) {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
-    private val buffers = ConoscopicUniformBuffers()
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val prepared = ConoscopicPreparedFrame()
+    private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.shader = this@ConoscopicAgslRenderer.shader
     }
+    private val restBlackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.BLACK
+        style = Paint.Style.FILL
+    }
+    private val restCrosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(46, 255, 255, 255)
+        style = Paint.Style.STROKE
+    }
+
+    private var uniformsInitialized = false
+    private var lastWidth = Float.NaN
+    private var lastHeight = Float.NaN
+    private var lastShowCrosshairs = false
+    private var lastHasCompensator = false
+    private var lastPolarizerAngle = Float.NaN
+    private var lastAnalyzerAngle = Float.NaN
+    private var lastRestRadius = Float.NaN
 
     fun render(
         canvas: android.graphics.Canvas,
@@ -402,37 +406,159 @@ private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
         showCrosshairs: Boolean
     ) {
         if (width <= 0f || height <= 0f) return
-        val count = buffers.fillFrom(state.lines)
-        shader.setFloatUniform("uResolution", width, height)
-        shader.setFloatUniform("uStageAngle", state.stageAngleRad)
-        shader.setFloatUniform("uOpticHalfAngle", state.opticHalfAngleRad)
-        shader.setFloatUniform("uBirefringence", state.birefringence)
-        shader.setFloatUniform("uOpticSign", state.opticSign)
-        shader.setFloatUniform("uCutTilt", state.cutTiltRad)
-        shader.setFloatUniform("uCutAzimuth", state.cutAzimuthRad)
-        shader.setFloatUniform("uPolarizerAngle", state.polarizerAngleRad)
-        shader.setFloatUniform("uAnalyzerAngle", state.analyzerAngleRad)
-        shader.setFloatUniform("uCompensatorNm", state.compensatorNm)
-        shader.setFloatUniform("uOpticalActivity", state.opticalActivityRad)
-        shader.setFloatUniform("uDispersion", state.dispersion)
-        shader.setFloatUniform("uThicknessScale", state.thicknessScale)
-        shader.setFloatUniform("uBandSharpness", state.bandSharpness)
-        shader.setFloatUniform("uOverallIntensity", state.overallIntensity)
-        shader.setFloatUniform("uShowCrosshairs", if (showCrosshairs) 1f else 0f)
-        shader.setIntUniform("uLineCount", count)
-        shader.setFloatUniform("uFreqTHz", buffers.freqTHz)
-        shader.setFloatUniform("uWeight", buffers.weight)
-        shader.setFloatUniform("uColorR", buffers.colorR)
-        shader.setFloatUniform("uColorG", buffers.colorG)
-        shader.setFloatUniform("uColorB", buffers.colorB)
-        shader.setFloatUniform("uPhaseOffset", buffers.phaseOffset)
-        canvas.drawRect(0f, 0f, width, height, paint)
+        val linesDirty = prepared.prepare(state)
+        drawPrepared(
+            canvas = canvas,
+            width = width,
+            height = height,
+            polarizerAngleRad = state.polarizerAngleRad,
+            analyzerAngleRad = state.analyzerAngleRad,
+            birefringence = state.birefringence,
+            thicknessScale = state.thicknessScale,
+            showCrosshairs = showCrosshairs,
+            linesDirty = linesDirty
+        )
+    }
+
+    fun render(
+        canvas: android.graphics.Canvas,
+        width: Float,
+        height: Float,
+        state: ConoscopicMutableOpticalState,
+        showCrosshairs: Boolean
+    ) {
+        if (width <= 0f || height <= 0f) return
+        val linesDirty = prepared.prepare(state)
+        drawPrepared(
+            canvas = canvas,
+            width = width,
+            height = height,
+            polarizerAngleRad = state.polarizerAngleRad,
+            analyzerAngleRad = state.analyzerAngleRad,
+            birefringence = state.birefringence,
+            thicknessScale = state.thicknessScale,
+            showCrosshairs = showCrosshairs,
+            linesDirty = linesDirty
+        )
+    }
+
+    private fun drawPrepared(
+        canvas: android.graphics.Canvas,
+        width: Float,
+        height: Float,
+        polarizerAngleRad: Float,
+        analyzerAngleRad: Float,
+        birefringence: Float,
+        thicknessScale: Float,
+        showCrosshairs: Boolean,
+        linesDirty: Boolean
+    ) {
+        val minDim = minOf(width, height).coerceAtLeast(1f)
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = minDim * 0.5f
+
+        // Empty-spectrum fast path (vocal rests / silent intros): skip RuntimeShader completely
+        if (prepared.lineCount <= 0) {
+            canvas.drawCircle(cx, cy, radius, restBlackPaint)
+            if (showCrosshairs) {
+                if (lastRestRadius != radius) {
+                    lastRestRadius = radius
+                    restCrosshairPaint.strokeWidth = (radius * 0.013f).coerceAtLeast(1f)
+                }
+                canvas.drawLine(cx - radius, cy, cx + radius, cy, restCrosshairPaint)
+                canvas.drawLine(cx, cy - radius, cx, cy + radius, restCrosshairPaint)
+            }
+            return
+        }
+
+        if (!uniformsInitialized || lastWidth != width || lastHeight != height) {
+            lastWidth = width
+            lastHeight = height
+            shader.setFloatUniform("uResolution", width, height)
+        }
+        if (!uniformsInitialized ||
+            lastShowCrosshairs != showCrosshairs ||
+            lastHasCompensator != prepared.hasCompensator
+        ) {
+            lastShowCrosshairs = showCrosshairs
+            lastHasCompensator = prepared.hasCompensator
+            shader.setFloatUniform(
+                "uFlags",
+                if (showCrosshairs) 1f else 0f,
+                if (prepared.hasCompensator) 1f else 0f
+            )
+        }
+        if (!uniformsInitialized ||
+            lastPolarizerAngle != polarizerAngleRad ||
+            lastAnalyzerAngle != analyzerAngleRad
+        ) {
+            lastPolarizerAngle = polarizerAngleRad
+            lastAnalyzerAngle = analyzerAngleRad
+            shader.setFloatUniform(
+                "uPolarParams",
+                prepared.cosAPDiff,
+                prepared.sinAPDiff,
+                prepared.cosAPSum,
+                prepared.sinAPSum
+            )
+            shader.setFloatUniform(
+                "uPolAnaCosSin",
+                prepared.cosP,
+                prepared.sinP,
+                prepared.cosA,
+                prepared.sinA
+            )
+        }
+        if (!uniformsInitialized || linesDirty) {
+            shader.setIntUniform("uLineCount", prepared.lineCount)
+            shader.setFloatUniform("uLineGammaScale", prepared.lineGammaScale)
+            shader.setFloatUniform("uLineRhoScale", prepared.lineRhoScale)
+            shader.setFloatUniform("uWeight", prepared.weight)
+            shader.setFloatUniform("uLinePeakWeight", prepared.linePeakWeight)
+            shader.setFloatUniform("uColorR", prepared.colorR)
+            shader.setFloatUniform("uColorG", prepared.colorG)
+            shader.setFloatUniform("uColorB", prepared.colorB)
+            shader.setFloatUniform("uPhaseOffset", prepared.phaseOffset)
+            shader.setFloatUniform("uCompCos", prepared.compCos)
+            shader.setFloatUniform("uCompSin", prepared.compSin)
+        }
+        uniformsInitialized = true
+
+        // 5 dynamic per-frame primitive uniform calls (zero array copies)
+        shader.setFloatUniform("uMCol0", prepared.m00, prepared.m10, prepared.m20)
+        shader.setFloatUniform("uMCol1", prepared.m01, prepared.m11, prepared.m21)
+        shader.setFloatUniform("uMCol2", prepared.m02, prepared.m12, prepared.m22)
+        shader.setFloatUniform(
+            "uOpticParams",
+            prepared.sinV,
+            prepared.cosV,
+            prepared.gammaCoeff,
+            prepared.opticalActivity
+        )
+        val twoPiOverC = (2.0 * PI / SPEED_OF_LIGHT_NM_THZ.toDouble()).toFloat()
+        val invHalfDim = 2f / minDim
+        val fringeRate = twoPiOverC * prepared.maxFreqTHz * 144_350.0f *
+            abs(birefringence * thicknessScale) * invHalfDim * (1f + 0.65f * prepared.sepMix)
+        shader.setFloatUniform(
+            "uExtraParams",
+            prepared.sharpness,
+            prepared.sepMix,
+            prepared.overallIntensity,
+            fringeRate
+        )
+
+        // Rasterize only the circular pupil (-21.5% wasted corner fragments vs drawRect)
+        canvas.drawCircle(cx, cy, radius, shaderPaint)
     }
 }
 
+private val COMPENSATOR_RIM_TICK_COLOR = Color(0xFFFF80AB).copy(alpha = 0.75f)
+
 /**
  * Renders the circular conoscopic interference aperture using AGSL [RuntimeShader] on
- * Android 13+ hardware canvases and [ConoscopicSoftwareRenderer] on API 26-32 / software canvases.
+ * Android 13+ hardware canvases and [ConoscopicSoftwareRenderer] on API 26-32 / software canvases,
+ * optionally drawing static cardinal and 45-degree compensator rim ticks in the same draw pass.
  * Zero objects are allocated during the per-frame draw pass (SR-11).
  */
 @Composable
@@ -440,6 +566,52 @@ internal fun ConoscopicApertureCanvas(
     frameClock: State<Long>,
     evaluateOpticalState: (Long) -> ConoscopicOpticalState,
     showCrosshairs: Boolean,
+    modifier: Modifier = Modifier,
+    rimTickColor: Color? = null,
+    showCompensatorTicks: Boolean = false
+) {
+    ConoscopicApertureCanvasInternal(
+        frameClock = frameClock,
+        evaluateImmutableState = evaluateOpticalState,
+        evaluateMutableState = null,
+        showCrosshairs = showCrosshairs,
+        rimTickColor = rimTickColor,
+        showCompensatorTicks = showCompensatorTicks,
+        modifier = modifier
+    )
+}
+
+/**
+ * Zero-allocation overload reading a reusable [ConoscopicMutableOpticalState] buffer each frame (SR-11).
+ */
+@Composable
+internal fun ConoscopicMutableApertureCanvas(
+    frameClock: State<Long>,
+    evaluateMutableState: (Long) -> ConoscopicMutableOpticalState,
+    showCrosshairs: Boolean,
+    modifier: Modifier = Modifier,
+    rimTickColor: Color? = null,
+    showCompensatorTicks: Boolean = false
+) {
+    ConoscopicApertureCanvasInternal(
+        frameClock = frameClock,
+        evaluateImmutableState = null,
+        evaluateMutableState = evaluateMutableState,
+        showCrosshairs = showCrosshairs,
+        rimTickColor = rimTickColor,
+        showCompensatorTicks = showCompensatorTicks,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ConoscopicApertureCanvasInternal(
+    frameClock: State<Long>,
+    evaluateImmutableState: ((Long) -> ConoscopicOpticalState)?,
+    evaluateMutableState: ((Long) -> ConoscopicMutableOpticalState)?,
+    showCrosshairs: Boolean,
+    rimTickColor: Color?,
+    showCompensatorTicks: Boolean,
     modifier: Modifier = Modifier
 ) {
     val agslRenderer = remember {
@@ -455,29 +627,88 @@ internal fun ConoscopicApertureCanvas(
 
     Spacer(
         modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val r = size.minDimension * 0.5f
+            val tickLen = 6.dp.toPx()
+            val stroke = 1.2.dp.toPx()
+            val cardinalTickPaint = rimTickColor?.let { color ->
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color.copy(alpha = 0.58f).toArgb()
+                    strokeWidth = stroke
+                    style = Paint.Style.STROKE
+                }
+            }
+            val compTickPaint = if (rimTickColor != null && showCompensatorTicks) {
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COMPENSATOR_RIM_TICK_COLOR.toArgb()
+                    strokeWidth = stroke * 1.4f
+                    style = Paint.Style.STROKE
+                }
+            } else {
+                null
+            }
+            val diag = r * 0.70710677f
+            val inner = (r - tickLen) * 0.70710677f
+
             onDrawBehind {
                 val nowNanos = frameClock.value
-                val state = evaluateOpticalState(nowNanos)
                 val nativeCanvas = drawContext.canvas.nativeCanvas
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     agslRenderer != null &&
                     nativeCanvas.isHardwareAccelerated
-                ) {
-                    agslRenderer.render(
-                        canvas = nativeCanvas,
-                        width = size.width,
-                        height = size.height,
-                        state = state,
-                        showCrosshairs = showCrosshairs
-                    )
-                } else {
-                    softwareRenderer.value.render(
-                        canvas = nativeCanvas,
-                        width = size.width,
-                        height = size.height,
-                        state = state,
-                        showCrosshairs = showCrosshairs
-                    )
+
+                if (evaluateMutableState != null) {
+                    val state = evaluateMutableState(nowNanos)
+                    if (useAgsl) {
+                        agslRenderer!!.render(
+                            canvas = nativeCanvas,
+                            width = w,
+                            height = h,
+                            state = state,
+                            showCrosshairs = showCrosshairs
+                        )
+                    } else {
+                        softwareRenderer.value.render(
+                            canvas = nativeCanvas,
+                            width = w,
+                            height = h,
+                            state = state,
+                            showCrosshairs = showCrosshairs
+                        )
+                    }
+                } else if (evaluateImmutableState != null) {
+                    val state = evaluateImmutableState(nowNanos)
+                    if (useAgsl) {
+                        agslRenderer!!.render(
+                            canvas = nativeCanvas,
+                            width = w,
+                            height = h,
+                            state = state,
+                            showCrosshairs = showCrosshairs
+                        )
+                    } else {
+                        softwareRenderer.value.render(
+                            canvas = nativeCanvas,
+                            width = w,
+                            height = h,
+                            state = state,
+                            showCrosshairs = showCrosshairs
+                        )
+                    }
+                }
+
+                if (cardinalTickPaint != null) {
+                    nativeCanvas.drawLine(cx, 0f, cx, tickLen, cardinalTickPaint)
+                    nativeCanvas.drawLine(cx, h - tickLen, cx, h, cardinalTickPaint)
+                    nativeCanvas.drawLine(0f, cy, tickLen, cy, cardinalTickPaint)
+                    nativeCanvas.drawLine(w - tickLen, cy, w, cy, cardinalTickPaint)
+                }
+                if (compTickPaint != null) {
+                    nativeCanvas.drawLine(cx + inner, cy - inner, cx + diag, cy - diag, compTickPaint)
+                    nativeCanvas.drawLine(cx - inner, cy + inner, cx - diag, cy + diag, compTickPaint)
                 }
             }
         }

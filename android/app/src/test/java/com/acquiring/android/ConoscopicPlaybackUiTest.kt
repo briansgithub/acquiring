@@ -298,4 +298,45 @@ class ConoscopicPlaybackUiTest {
         val rgbSum = ((litPixel shr 16) and 0xFF) + ((litPixel shr 8) and 0xFF) + (litPixel and 0xFF)
         assertTrue("Expected non-black interference color", rgbSum > 20)
     }
+
+    @Test
+    fun softwareRendererMatchesReferenceEvaluatePixelArgb() {
+        val grid = 32
+        val renderer = ConoscopicSoftwareRenderer(gridSize = grid)
+        val state = ConoscopicOpticalState(
+            stageAngleRad = -0.64f,
+            opticHalfAngleRad = 0.34f,
+            birefringence = 0.041f,
+            opticSign = -1f,
+            cutTiltRad = 0.24f,
+            cutAzimuthRad = 0.72f,
+            analyzerAngleRad = (kotlin.math.PI / 2.0).toFloat(),
+            compensatorNm = 530f,
+            opticalActivityRad = 0.48f,
+            dispersion = 0.19f,
+            thicknessScale = 1.08f,
+            bandSharpness = CONOSCOPIC_CRISP_BAND_SHARPNESS,
+            lines = listOf(
+                ConoscopicOptics.makeSpectralLine(60, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED),
+                ConoscopicOptics.makeSpectralLine(66, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED)
+            )
+        )
+        val fastPixels = renderer.renderPixels(state, showCrosshairs = true)
+        val scratchRay = FloatArray(3)
+        val invHalf = 2f / grid.toFloat()
+        var idx = 0
+        for (py in 0 until grid) {
+            val v = 1f - (py + 0.5f) * invHalf
+            for (px in 0 until grid) {
+                val u = (px + 0.5f) * invHalf - 1f
+                val ref = ConoscopicOptics.evaluatePixelArgb(u, v, state, showCrosshairs = true, scratchRay = scratchRay)
+                val got = fastPixels[idx++]
+                val dA = kotlin.math.abs(((ref ushr 24) and 0xFF) - ((got ushr 24) and 0xFF))
+                val dR = kotlin.math.abs(((ref ushr 16) and 0xFF) - ((got ushr 16) and 0xFF))
+                val dG = kotlin.math.abs(((ref ushr 8) and 0xFF) - ((got ushr 8) and 0xFF))
+                val dB = kotlin.math.abs((ref and 0xFF) - (got and 0xFF))
+                assertTrue("Software pixel mismatch at ($px,$py)", dA <= 1 && dR <= 1 && dG <= 1 && dB <= 1)
+            }
+        }
+    }
 }

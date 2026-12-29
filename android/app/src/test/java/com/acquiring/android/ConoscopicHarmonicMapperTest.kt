@@ -862,4 +862,108 @@ class ConoscopicHarmonicMapperTest {
         }
         assertTrue("Expected to validate real catalog chords", checkedChords > 50)
     }
+
+    @Test
+    fun zeroAllocationCacheAndSmootherMatchImmutableApisAndHintLookupAcrossScrubsAndRests() {
+        val metadata = buildJsonObject {
+            put("keys", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("tonic", "C"); put("scale", "major") })
+                add(buildJsonObject { put("beat", 9); put("tonic", "A"); put("scale", "minor") })
+            })
+            put("tempos", buildJsonArray { add(buildJsonObject { put("beat", 1); put("bpm", 120) }) })
+            put("meters", buildJsonArray { add(buildJsonObject { put("beat", 1); put("numBeats", 4); put("beatUnit", 1) }) })
+            put("endBeat", 17)
+        }
+        val section = ExtractedSection(
+            sectionName = "Sweep",
+            chords = listOf(
+                chordJson(root = 1, beat = 1.0, duration = 4.0, type = 5),
+                chordJson(root = 5, beat = 5.0, duration = 3.0, type = 7), // rest at [8, 9)
+                chordJson(root = 1, beat = 9.0, duration = 4.0, type = 5),
+                chordJson(root = 4, beat = 13.0, duration = 4.0, type = 7)
+            ),
+            notes = buildJsonArray {
+                add(buildJsonObject { put("sd", "1"); put("octave", 0); put("beat", 1.0); put("duration", 1.5); put("isRest", false) })
+                add(buildJsonObject { put("sd", "5"); put("octave", 0); put("beat", 3.0); put("duration", 2.5); put("isRest", false) })
+                add(buildJsonObject { put("sd", "7"); put("octave", 0); put("beat", 9.0); put("duration", 2.0); put("isRest", false) })
+                add(buildJsonObject { put("sd", "3"); put("octave", 1); put("beat", 13.5); put("duration", 2.0); put("isRest", false) })
+            },
+            metadata = metadata
+        )
+        val facts = sectionPlaybackFacts(section)
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, facts.melody)
+        val prefs = ConoscopicVisualPreferences()
+
+        // Forward sweep, backward scrub, rest jump, forward sweep
+        val beatSequence = listOf(
+            1.0, 1.25, 2.0, 2.8, 3.1, 4.9, 5.0, 6.5, 8.2, 8.9,
+            9.0, 10.5, 12.1, 13.0, 14.0, 16.5,
+            11.0, 8.5, 5.2, 1.5, 13.7, 9.2
+        )
+
+        // Verify O(1) hint-cached index lookup matches binary search on every beat
+        var chordHint = -1
+        var melHint = -1
+        for (beat in beatSequence) {
+            chordHint = data.chordIndexAtBeat(beat, chordHint)
+            melHint = data.melodyIndexAtBeat(beat, melHint)
+            val expectedChord = data.chordAtBeat(beat)
+            val expectedMel = data.melodyAtBeat(beat)
+            assertEquals("Chord hint mismatch at beat $beat", expectedChord, chordHint.takeIf { it >= 0 }?.let { data.chords[it] })
+            assertEquals("Melody hint mismatch at beat $beat", expectedMel, melHint.takeIf { it >= 0 }?.let { data.melodyNotes[it] })
+        }
+
+        // Verify zero-allocation fillTargetStateAtBeat + stepInto matches immutable targetStateAtBeat + step
+        for (targetLayer in ConoscopicLayerTarget.entries) {
+            val immCache = ConoscopicTargetCache(targetLayer)
+            val mutCache = ConoscopicTargetCache(targetLayer)
+            val immSmoother = ConoscopicStateSmoother()
+            val mutSmoother = ConoscopicStateSmoother()
+            val targetBuf = ConoscopicMutableOpticalState()
+            val outBuf = ConoscopicMutableOpticalState()
+            var nowNanos = 1_000_000_000L
+
+            for (beat in beatSequence) {
+                nowNanos += 16_666_667L
+                val immTarget = immCache.targetStateAtBeat(
+                    sectionData = data,
+                    beat = beat,
+                    globalTranspose = 0,
+                    isSimpleMode = false,
+                    useRelativeIonianContext = false,
+                    melodyChordBalance = 0.5f,
+                    preferences = prefs,
+                    isPlaying = true
+                )
+                val mutTargetRef = mutCache.fillTargetStateAtBeat(
+                    sectionData = data,
+                    beat = beat,
+                    globalTranspose = 0,
+                    isSimpleMode = false,
+                    useRelativeIonianContext = false,
+                    melodyChordBalance = 0.5f,
+                    preferences = prefs,
+                    isPlaying = true,
+                    out = targetBuf
+                )
+                assertTrue("Expected fillTargetStateAtBeat to reuse caller buffer", mutTargetRef === targetBuf)
+
+                val immSmoothed = immSmoother.step(immTarget, nowNanos, bpm = 120.0)
+                val mutSmoothedRef = mutSmoother.stepInto(targetBuf, nowNanos, bpm = 120.0, out = outBuf)
+                assertTrue("Expected stepInto to reuse caller buffer", mutSmoothedRef === outBuf)
+
+                assertEquals(immSmoothed.stageAngleRad, outBuf.stageAngleRad, 1e-6f)
+                assertEquals(immSmoothed.opticHalfAngleRad, outBuf.opticHalfAngleRad, 1e-6f)
+                assertEquals(immSmoothed.birefringence, outBuf.birefringence, 1e-6f)
+                assertEquals(immSmoothed.opticSign, outBuf.opticSign, 1e-6f)
+                assertEquals(immSmoothed.cutTiltRad, outBuf.cutTiltRad, 1e-6f)
+                assertEquals(immSmoothed.cutAzimuthRad, outBuf.cutAzimuthRad, 1e-6f)
+                assertEquals(immSmoothed.opticalActivityRad, outBuf.opticalActivityRad, 1e-6f)
+                assertEquals(immSmoothed.thicknessScale, outBuf.thicknessScale, 1e-6f)
+                assertEquals(immSmoothed.bandSharpness, outBuf.bandSharpness, 1e-6f)
+                assertEquals(immSmoothed.overallIntensity, outBuf.overallIntensity, 1e-6f)
+                assertEquals(immSmoothed.lines, outBuf.lines)
+            }
+        }
+    }
 }
