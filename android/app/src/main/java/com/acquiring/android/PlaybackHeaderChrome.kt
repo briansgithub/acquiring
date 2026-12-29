@@ -3,6 +3,7 @@ package com.acquiring.android
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -26,6 +27,7 @@ import androidx.compose.material3.Divider
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -37,7 +39,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -112,7 +116,9 @@ internal fun PlaybackScreenHeader(
     onJumpToPassage: (() -> Unit)? = null,
     onShowHelp: () -> Unit,
     backgroundPlayback: Boolean = false,
-    onBackgroundPlaybackChange: (Boolean) -> Unit = {}
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    isConoscopicPage: Boolean = false,
+    onToggleConoscopicPage: (() -> Unit)? = null
 ) {
     val haptics = LocalHapticFeedback.current
     val homeButtonColors = ButtonDefaults.filledTonalButtonColors(
@@ -204,6 +210,88 @@ internal fun PlaybackScreenHeader(
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                         .semantics { contentDescription = if (titleText != null) "Playback title" else "Playback" }
                 )
+            }
+            if (onToggleConoscopicPage != null) {
+                val conoscopicBg by animateColorAsState(
+                    targetValue = if (isConoscopicPage) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 160),
+                    label = "conoscopicBg"
+                )
+                val conoscopicFg by animateColorAsState(
+                    targetValue = if (isConoscopicPage) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = tween(durationMillis = 160),
+                    label = "conoscopicFg"
+                )
+                Surface(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleConoscopicPage()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = conoscopicBg,
+                    contentColor = conoscopicFg,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isConoscopicPage) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .size(40.dp)
+                        .testTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG)
+                        .semantics {
+                            contentDescription = "Conoscopic visualizer"
+                            stateDescription = if (isConoscopicPage) "On" else "Off"
+                            role = Role.Button
+                        }
+                ) {
+                    val strokeColor = LocalContentColor.current
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(40.dp)) {
+                        Canvas(modifier = Modifier.size(22.dp)) {
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            val outerR = size.minDimension * 0.44f
+                            val innerR = size.minDimension * 0.23f
+                            val ringStroke = Stroke(width = 1.5.dp.toPx())
+                            drawCircle(
+                                color = strokeColor,
+                                radius = outerR,
+                                center = Offset(cx, cy),
+                                style = ringStroke
+                            )
+                            drawCircle(
+                                color = strokeColor.copy(alpha = 0.72f),
+                                radius = innerR,
+                                center = Offset(cx, cy),
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                            val crossWidth = 1.8.dp.toPx()
+                            drawLine(
+                                color = strokeColor,
+                                start = Offset(cx - outerR, cy),
+                                end = Offset(cx + outerR, cy),
+                                strokeWidth = crossWidth
+                            )
+                            drawLine(
+                                color = strokeColor,
+                                start = Offset(cx, cy - outerR),
+                                end = Offset(cx, cy + outerR),
+                                strokeWidth = crossWidth
+                            )
+                        }
+                    }
+                }
             }
             BackgroundPlaybackToggle(
                 checked = backgroundPlayback,

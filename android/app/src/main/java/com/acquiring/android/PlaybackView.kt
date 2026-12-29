@@ -250,7 +250,8 @@ internal fun PlaybackTab(
     onSectionFinished: () -> Unit = {},
     onAutoStartConsumed: () -> Unit = {},
     sectionContinuation: List<QueuedSection> = emptyList(),
-    onEnginePerformance: (String) -> Unit = {}
+    onEnginePerformance: (String) -> Unit = {},
+    playbackUiPage: PlaybackUiPage = PlaybackUiPage.STANDARD
 ) {
     val exclusivePersistentPitchSource = persistentPitchSource as? ExclusivePitchSource
         ?: error("PlaybackTab requires an exclusive persistent pitch source")
@@ -343,15 +344,99 @@ internal fun PlaybackTab(
             )
         )
     }
-    LaunchedEffect(isPlaying, isSimpleMode, isLifecycleStarted) {
-        if (!isPlaying || isSimpleMode || !isLifecycleStarted) return@LaunchedEffect
-        while (isActive) {
-            withFrameNanos { frameClock.value = it }
+    val isConoscopicPage = playbackUiPage == PlaybackUiPage.CONOSCOPIC
+    var conoscopicFreqModeName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(ConoscopicFrequencyMode.OCTAVE_FOLDED.name)
+    }
+    var conoscopicCompensatorName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(ConoscopicCompensator.OFF.name)
+    }
+    var conoscopicParallelPolars by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var conoscopicIncludeMelody by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
+    var conoscopicShowCrosshairs by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
+    var conoscopicShowHud by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(true)
+    }
+    val conoscopicPreferences = ConoscopicVisualPreferences(
+        frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
+            ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
+        compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
+            ?: ConoscopicCompensator.OFF,
+        parallelPolars = conoscopicParallelPolars,
+        includeMelody = conoscopicIncludeMelody,
+        showCrosshairs = conoscopicShowCrosshairs,
+        showHud = conoscopicShowHud
+    )
+    val conoscopicSectionData = remember(section, melody, songIonianKey, isConoscopicPage) {
+        if (isConoscopicPage) {
+            ConoscopicHarmonicMapper.buildSectionData(section, melody, songIonianKey)
+        } else {
+            null
+        }
+    }
+    val conoscopicSmoother = remember { ConoscopicStateSmoother() }
+    LaunchedEffect(sessionKey, isConoscopicPage) {
+        if (isConoscopicPage) {
+            conoscopicSmoother.reset()
+        }
+    }
+
+    LaunchedEffect(
+        isPlaying,
+        isSimpleMode,
+        isLifecycleStarted,
+        isConoscopicPage,
+        isScrubbing,
+        trackedBeat.value,
+        globalTranspose,
+        useRelativeIonianContext,
+        melodyChordBalance,
+        conoscopicPreferences,
+        sessionKey
+    ) {
+        if (!isLifecycleStarted) return@LaunchedEffect
+        if (isConoscopicPage) {
+            if (isPlaying || isScrubbing) {
+                while (isActive) {
+                    withFrameNanos { frameClock.value = it }
+                }
+            } else {
+                // Settle smoothly after a paused scrub or optical control change, then halt.
+                val sectionData = conoscopicSectionData ?: return@LaunchedEffect
+                val target = ConoscopicHarmonicMapper.targetFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = trackedBeat.value.coerceIn(1.0, endBeat),
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = conoscopicPreferences
+                ).opticalState
+                var frames = 0
+                while (isActive && frames < 45) {
+                    withFrameNanos { frameClock.value = it }
+                    frames++
+                    if (!conoscopicSmoother.isSettling(target)) break
+                }
+            }
+        } else {
+            if (!isPlaying || isSimpleMode) return@LaunchedEffect
+            while (isActive) {
+                withFrameNanos { frameClock.value = it }
+            }
         }
     }
     // Timeline motion tracking (keeps window refresh rate at OS default 60 Hz for battery).
     val frameRateContext = androidx.compose.ui.platform.LocalContext.current
-    val timelineAnimating = !isSimpleMode && isLifecycleStarted && (isPlaying || isScrubbing)
+    val timelineAnimating = isLifecycleStarted &&
+        (isPlaying || isScrubbing) &&
+        (!isSimpleMode || isConoscopicPage)
     LaunchedEffect(frameRateContext, timelineAnimating) {
         PlaybackFrameRate.setTimelineAnimating(frameRateContext, timelineAnimating)
     }
@@ -1125,34 +1210,117 @@ internal fun PlaybackTab(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        val displayScale = if (useRelativeIonianContext) {
+            "Major"
+        } else {
+            activeKey.scale.replace(PLAYBACK_SCALE_CAMEL_CASE_REGEX, "$1 $2").replaceFirstChar { it.titlecase() }
+        }
+        val activeModeColor = ringModeColor(activeKey.scale)
+        val laneTint = playbackLaneTint(
+            if (useRelativeIonianContext) "major" else activeKey.scale
+        )
+        // The key/scale readout itself is drawn by the song header above the
+        // playback, so publish it from here instead of rendering it inline.
+        val keyDisplay = PlaybackKeyDisplay(
+            label = if (isSimpleMode && !isConoscopicPage) displayScale
+                else if (useRelativeIonianContext) "${ionianContextKey.tonic} $displayScale"
+                else "${activeKey.tonic} $displayScale",
+            color = activeModeColor,
+            isLockedToMajor = useRelativeIonianContext
+        )
+        val latestOnKeyDisplayChange by rememberUpdatedState(onKeyDisplayChange)
+        LaunchedEffect(keyDisplay) { latestOnKeyDisplayChange(keyDisplay) }
+        DisposableEffect(Unit) {
+            onDispose { latestOnKeyDisplayChange(null) }
+        }
+
+        if (isConoscopicPage && conoscopicSectionData != null) {
+            val hudBeat = if (isScrubbing) currentBeat else trackedBeat.value.coerceIn(1.0, endBeat)
+            val hudFrame = remember(
+                conoscopicSectionData,
+                hudBeat,
+                globalTranspose,
+                isSimpleMode,
+                useRelativeIonianContext,
+                melodyChordBalance,
+                conoscopicPreferences
+            ) {
+                ConoscopicHarmonicMapper.targetFrameAtBeat(
+                    sectionData = conoscopicSectionData,
+                    beat = hudBeat,
+                    globalTranspose = globalTranspose,
+                    isSimpleMode = isSimpleMode,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    melodyChordBalance = melodyChordBalance,
+                    preferences = conoscopicPreferences
+                )
+            }
+            val latestConoscopicSectionData by rememberUpdatedState(conoscopicSectionData)
+            val latestGlobalTranspose by rememberUpdatedState(globalTranspose)
+            val latestIsSimpleMode by rememberUpdatedState(isSimpleMode)
+            val latestLockInMajor by rememberUpdatedState(useRelativeIonianContext)
+            val latestMelodyBalance by rememberUpdatedState(melodyChordBalance)
+            val latestConoscopicPrefs by rememberUpdatedState(conoscopicPreferences)
+            val latestIsScrubbing by rememberUpdatedState(isScrubbing)
+            val latestScrubBeat by rememberUpdatedState(currentBeat)
+
+            val conoscopicTargetCache = remember { ConoscopicTargetCache() }
+            val evaluateOpticalState = remember(playhead, conoscopicSmoother, conoscopicTargetCache, endBeat) {
+                { nowNanos: Long ->
+                    val liveBeat = if (latestIsPlaying && !latestIsScrubbing) {
+                        playhead.project(nowNanos).coerceIn(1.0, endBeat)
+                    } else if (latestIsScrubbing) {
+                        latestScrubBeat.coerceIn(1.0, endBeat)
+                    } else {
+                        trackedBeat.value.coerceIn(1.0, endBeat)
+                    }
+                    val target = conoscopicTargetCache.targetStateAtBeat(
+                        sectionData = latestConoscopicSectionData,
+                        beat = liveBeat,
+                        globalTranspose = latestGlobalTranspose,
+                        isSimpleMode = latestIsSimpleMode,
+                        useRelativeIonianContext = latestLockInMajor,
+                        melodyChordBalance = latestMelodyBalance,
+                        preferences = latestConoscopicPrefs
+                    )
+                    val clockNanos = if (nowNanos > 0L) nowNanos else System.nanoTime()
+                    conoscopicSmoother.step(
+                        target = target,
+                        nowNanos = clockNanos,
+                        bpm = latestBpm,
+                        immediate = latestIsScrubbing
+                    )
+                }
+            }
+
+            ConoscopicPlaybackPage(
+                frameClock = frameClock,
+                trackedBeat = trackedBeat,
+                scrubBeat = if (isScrubbing) currentBeat else null,
+                startBeat = timeline.startBeat,
+                endBeat = endBeat,
+                evaluateOpticalState = evaluateOpticalState,
+                hudFrame = hudFrame,
+                preferences = conoscopicPreferences,
+                onPreferencesChange = { next ->
+                    conoscopicFreqModeName = next.frequencyMode.name
+                    conoscopicCompensatorName = next.compensator.name
+                    conoscopicParallelPolars = next.parallelPolars
+                    conoscopicIncludeMelody = next.includeMelody
+                    conoscopicShowCrosshairs = next.showCrosshairs
+                    conoscopicShowHud = next.showHud
+                },
+                onScrub = ::scrubTo,
+                onScrubFinished = ::finishScrubbing,
+                errorMessage = playbackState.error ?: persistentPitchController.errorMessage,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
-                val displayScale = if (useRelativeIonianContext) {
-                    "Major"
-                } else {
-                    activeKey.scale.replace(PLAYBACK_SCALE_CAMEL_CASE_REGEX, "$1 $2").replaceFirstChar { it.titlecase() }
-                }
-                val activeModeColor = ringModeColor(activeKey.scale)
-                val laneTint = playbackLaneTint(
-                    if (useRelativeIonianContext) "major" else activeKey.scale
-                )
-                // The key/scale readout itself is drawn by the song header above the
-                // playback, so publish it from here instead of rendering it inline.
-                val keyDisplay = PlaybackKeyDisplay(
-                    label = if (isSimpleMode) displayScale
-                        else if (useRelativeIonianContext) "${ionianContextKey.tonic} $displayScale"
-                        else "${activeKey.tonic} $displayScale",
-                    color = activeModeColor,
-                    isLockedToMajor = useRelativeIonianContext
-                )
-                val latestOnKeyDisplayChange by rememberUpdatedState(onKeyDisplayChange)
-                LaunchedEffect(keyDisplay) { latestOnKeyDisplayChange(keyDisplay) }
-                DisposableEffect(Unit) {
-                    onDispose { latestOnKeyDisplayChange(null) }
-                }
                 val romanNumeralPainter = remember { RomanNumeralPainter() }; val pixelsPerBeatPx = with(density) { pixelsPerBeat.dp.toPx() }
                 // Each frame looks up only the notes and chords near the playhead.
                 val melodyIndex = remember(timelineMelodyVisuals) {
@@ -2154,5 +2322,6 @@ internal fun PlaybackTab(
                     }
                 }
             }
+        }
     }
 }

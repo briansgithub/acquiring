@@ -102,6 +102,7 @@ internal fun PlaybackDestination(
         ?: sectionsInSongOrder.firstOrNull()?.value
         ?: sections.values.first()
     var isSimpleMode by rememberSaveable(song.slug) { mutableStateOf(false) }
+    var playbackUiPage by rememberSaveable { mutableStateOf(PlaybackUiPage.STANDARD) }
     var localLockInMajor by rememberSaveable(song.slug) { mutableStateOf(false) }
     var playbackKeyDisplay by remember { mutableStateOf<PlaybackKeyDisplay?>(null) }
     var localVoiceVolume by rememberSaveable(song.slug) { mutableStateOf(DEFAULT_PLAYBACK_VOICE_VOLUME) }
@@ -214,7 +215,9 @@ internal fun PlaybackDestination(
                 .testTag(PLAYBACK_SCREEN_TEST_TAG)
         ) {
             PlaybackScreenHeader(
-                titleText = playbackTitleText.takeUnless { isSimpleMode },
+                titleText = playbackTitleText.takeUnless {
+                    isSimpleMode && playbackUiPage == PlaybackUiPage.STANDARD
+                },
                 onBack = onBack,
                 onTitleClick = { showTitleSheet = true },
                 useRelativeIonianContext = useRelativeIonianContext,
@@ -233,7 +236,15 @@ internal fun PlaybackDestination(
                 },
                 onShowHelp = { showPlaybackHelp = true },
                 backgroundPlayback = backgroundPlayback,
-                onBackgroundPlaybackChange = onBackgroundPlaybackChange
+                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                isConoscopicPage = playbackUiPage == PlaybackUiPage.CONOSCOPIC,
+                onToggleConoscopicPage = {
+                    playbackUiPage = if (playbackUiPage == PlaybackUiPage.CONOSCOPIC) {
+                        PlaybackUiPage.STANDARD
+                    } else {
+                        PlaybackUiPage.CONOSCOPIC
+                    }
+                }
             )
 
             PlaybackTab(
@@ -255,6 +266,7 @@ internal fun PlaybackDestination(
                 initialPassage = initialPassage,
                 isSimpleMode = isSimpleMode,
                 onSimpleModeChange = { isSimpleMode = it },
+                playbackUiPage = playbackUiPage,
                 useRelativeIonianContext = useRelativeIonianContext,
                 songIonianKey = songIonianKey,
                 currentWaveform = currentWaveform,

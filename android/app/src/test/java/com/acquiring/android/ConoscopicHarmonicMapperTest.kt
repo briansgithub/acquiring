@@ -1,0 +1,307 @@
+package com.acquiring.android
+
+import android.database.sqlite.SQLiteDatabase
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE)
+class ConoscopicHarmonicMapperTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun chordJson(
+        root: Int,
+        beat: Double,
+        duration: Double = 4.0,
+        type: Int = 5,
+        inversion: Int = 0,
+        applied: Int = 0,
+        borrowed: String = "",
+        adds: List<Int> = emptyList(),
+        alterations: List<String> = emptyList(),
+        suspensions: List<Int> = emptyList(),
+        omits: List<Int> = emptyList(),
+        substitutions: List<String> = emptyList(),
+        pedal: String? = null,
+        isRest: Boolean = false
+    ): JsonObject = buildJsonObject {
+        put("root", root)
+        put("beat", beat)
+        put("duration", duration)
+        put("type", type)
+        put("inversion", inversion)
+        put("applied", applied)
+        put("borrowed", borrowed)
+        put("adds", buildJsonArray { adds.forEach { add(JsonPrimitive(it)) } })
+        put("alterations", buildJsonArray { alterations.forEach { add(JsonPrimitive(it)) } })
+        put("suspensions", buildJsonArray { suspensions.forEach { add(JsonPrimitive(it)) } })
+        put("omits", buildJsonArray { omits.forEach { add(JsonPrimitive(it)) } })
+        put("substitutions", buildJsonArray { substitutions.forEach { add(JsonPrimitive(it)) } })
+        if (pedal != null) put("pedal", pedal)
+        put("isRest", isRest)
+    }
+
+    private fun sectionInKey(
+        tonic: String,
+        scale: String,
+        chords: List<JsonObject>,
+        notes: JsonArray = buildJsonArray {}
+    ): ExtractedSection {
+        val metadata = buildJsonObject {
+            put("keys", buildJsonArray {
+                add(buildJsonObject {
+                    put("beat", 1)
+                    put("tonic", tonic)
+                    put("scale", scale)
+                })
+            })
+            put("tempos", buildJsonArray {
+                add(buildJsonObject {
+                    put("beat", 1)
+                    put("bpm", 120)
+                })
+            })
+            put("meters", buildJsonArray {
+                add(buildJsonObject {
+                    put("beat", 1)
+                    put("numBeats", 4)
+                    put("beatUnit", 1)
+                })
+            })
+            put("endBeat", 33)
+        }
+        return ExtractedSection(
+            sectionName = "Test",
+            chords = chords,
+            notes = notes,
+            metadata = metadata
+        )
+    }
+
+    @Test
+    fun allFiveHarmonicMappingsBehaveAsSpecified() {
+        val chords = listOf(
+            // Beat 1..5: Diatonic I triad in root position (C major)
+            chordJson(root = 1, beat = 1.0, type = 5, inversion = 0),
+            // Beat 5..9: Dominant V7 in 1st inversion (G7/B)
+            chordJson(root = 5, beat = 5.0, type = 7, inversion = 1),
+            // Beat 9..13: Borrowed iv(min) in 2nd inversion (Fm/C)
+            chordJson(root = 4, beat = 9.0, type = 5, inversion = 2, borrowed = "minor"),
+            // Beat 13..17: Applied V9(#11)/V in 3rd inversion (D9#11/C)
+            chordJson(root = 5, beat = 13.0, type = 9, inversion = 3, applied = 5, alterations = listOf("#11")),
+            // Beat 17..21: Rest
+            chordJson(root = 1, beat = 17.0, isRest = true)
+        )
+        val melody = listOf(
+            MelodyNote(sd = "5", beat = 1.0, duration = 2.0, octave = 0, isRest = false)
+        )
+        val section = sectionInKey("C", "major", chords)
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, melody)
+        val prefs = ConoscopicVisualPreferences()
+
+        val tonicFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val domFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 5.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val borrowedFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 9.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val appliedExtFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 13.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val restFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 18.0, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+
+        // 1. Musical frequency -> optical frequency spectral lines present & normalized
+        assertTrue(tonicFrame.opticalState.lines.size >= 3)
+        assertEquals(
+            1f,
+            tonicFrame.opticalState.lines.sumOf { it.weight.toDouble() }.toFloat(),
+            1e-3f
+        )
+
+        // 2. Functional root -> stage rotation: Tonic = 0 deg, Dominant opens toward ~45 deg
+        assertEquals(0f, tonicFrame.stageAngleDeg, 0.01f)
+        assertTrue("Dominant should open isogyres toward 45 deg", domFrame.stageAngleDeg in 35f..48f)
+
+        // 3. Diatonic vs borrowed/applied -> uniaxial (2V=0) vs biaxial (2V>0) & optic sign (+/-)
+        assertEquals(0f, tonicFrame.opticAxialAngle2VDeg, 0.01f)
+        assertEquals(1f, tonicFrame.opticSign, 0.01f) // Major triad -> positive
+        assertTrue("Borrowed minor iv should split melatopes", borrowedFrame.opticAxialAngle2VDeg >= 24f)
+        assertEquals(-1f, borrowedFrame.opticSign, 0.01f) // Minor triad -> negative
+        assertTrue("Applied secondary dominant should split melatopes", appliedExtFrame.opticAxialAngle2VDeg >= 28f)
+
+        // 4. Extensions & alterations -> birefringence grows monotonically (triad < 7th < 9th#11)
+        assertTrue(tonicFrame.activeChord!!.birefringence < domFrame.activeChord!!.birefringence)
+        assertTrue(domFrame.activeChord!!.birefringence < appliedExtFrame.activeChord!!.birefringence)
+
+        // 5. Inversions -> crystal cut tilt increases monotonically (0 < 1st < 2nd < 3rd)
+        assertEquals(0f, tonicFrame.cutTiltDeg, 0.01f)
+        assertTrue(domFrame.cutTiltDeg > 0f)
+        assertTrue(borrowedFrame.cutTiltDeg > domFrame.cutTiltDeg)
+        assertTrue(appliedExtFrame.cutTiltDeg > borrowedFrame.cutTiltDeg)
+
+        // Rest decays intensity cleanly with no active chord
+        assertNull(restFrame.activeChord)
+        assertTrue(restFrame.opticalState.lines.isEmpty())
+        assertTrue(restFrame.opticalState.overallIntensity < 0.3f)
+    }
+
+    @Test
+    fun rootOnlyModeAndTransposeUpdateOpticalSpectrumAccurately() {
+        val section = sectionInKey(
+            "C", "major",
+            listOf(chordJson(root = 1, beat = 1.0, type = 7, inversion = 0))
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val prefs = ConoscopicVisualPreferences(
+            frequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
+            includeMelody = false
+        )
+
+        val fullFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val rootFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = true,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val transposedRootFrame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 2, isSimpleMode = true,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+
+        assertTrue("Full Cmaj7 should emit multiple lines", fullFrame.opticalState.lines.size >= 4)
+        assertEquals("Root-only should emit a single root optical line", 1, rootFrame.opticalState.lines.size)
+        assertEquals("C", rootFrame.opticalState.lines.single().pitchLabel)
+        assertEquals("D", transposedRootFrame.opticalState.lines.single().pitchLabel)
+        assertTrue(
+            "Transposing C -> D (+2) raises optical frequency in octave window",
+            transposedRootFrame.opticalState.lines.single().opticalFrequencyTHz >
+                rootFrame.opticalState.lines.single().opticalFrequencyTHz
+        )
+    }
+
+    @Test
+    fun lockInMajorShiftsTonicReferenceToRelativeMajor() {
+        // In A minor, C major chord is III (signed fifths from A = -3); in relative C major, it is I (0 deg)
+        val section = sectionInKey(
+            "A", "minor",
+            listOf(chordJson(root = 3, beat = 1.0, type = 5))
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(section, emptyList())
+        val prefs = ConoscopicVisualPreferences(includeMelody = false)
+
+        val minorContext = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs
+        )
+        val majorLocked = ConoscopicHarmonicMapper.targetFrameAtBeat(
+            data, beat = 1.5, globalTranspose = 0, isSimpleMode = false,
+            useRelativeIonianContext = true, melodyChordBalance = 0.5f, preferences = prefs
+        )
+
+        assertTrue("III in A minor should be rotated away from 0 deg", minorContext.stageAngleDeg != 0f)
+        assertEquals("Lock in Major re-centers C major as I at 0 deg", 0f, majorLocked.stageAngleDeg, 0.01f)
+    }
+
+    @Test
+    fun smootherConvergesCleanlyAcrossTransitions() {
+        val smoother = ConoscopicStateSmoother()
+        val start = ConoscopicOpticalState(stageAngleRad = 0f, opticHalfAngleRad = 0f, birefringence = 0.024f)
+        val target = ConoscopicOpticalState(stageAngleRad = 0.73f, opticHalfAngleRad = 0.30f, birefringence = 0.055f)
+
+        var now = 1_000_000_000L
+        smoother.step(start, now, bpm = 120.0, immediate = true)
+        assertTrue(smoother.isSettling(target))
+
+        var current = start
+        repeat(80) {
+            now += 16_666_667L // 60 fps
+            current = smoother.step(target, now, bpm = 120.0)
+        }
+        assertEquals(target.stageAngleRad, current.stageAngleRad, 0.01f)
+        assertEquals(target.opticHalfAngleRad, current.opticHalfAngleRad, 0.01f)
+        assertEquals(target.birefringence, current.birefringence, 0.001f)
+    }
+
+    @Test
+    fun sampledDatabaseSongsProduceFiniteConoscopicStatesWithoutErrors() {
+        val candidates = listOf(
+            File("../acquiring_data/catalog/harvested_songs.db"),
+            File("../../acquiring_data/catalog/harvested_songs.db"),
+            File("acquiring_data/catalog/harvested_songs.db")
+        )
+        val dbFile = candidates.firstOrNull { it.isFile }
+        assumeTrue("harvested_songs.db not present locally", dbFile != null)
+
+        val blobs = mutableListOf<Pair<String, ByteArray>>()
+        SQLiteDatabase.openDatabase(dbFile!!.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery(
+                "SELECT slug, data_blob FROM harvested_songs WHERE rowid % 500 = 0 LIMIT 40",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    blobs += cursor.getString(0) to cursor.getBlob(1)
+                }
+            }
+        }
+        assertTrue("Expected sampled catalog songs", blobs.isNotEmpty())
+
+        val prefs = ConoscopicVisualPreferences()
+        val scratchRay = FloatArray(2)
+        var checkedChords = 0
+
+        for ((slug, blob) in blobs) {
+            val sections = json.decodeFromString<Map<String, ExtractedSection>>(DataUtils.decompress(blob))
+            for (section in sections.values) {
+                val facts = sectionPlaybackFacts(section)
+                val data = ConoscopicHarmonicMapper.buildSectionData(section, facts.melody)
+                for (chord in data.chords.take(8)) {
+                    val frame = ConoscopicHarmonicMapper.targetFrameAtBeat(
+                        sectionData = data,
+                        beat = chord.startBeat + 0.05,
+                        globalTranspose = 0,
+                        isSimpleMode = false,
+                        useRelativeIonianContext = false,
+                        melodyChordBalance = 0.5f,
+                        preferences = prefs
+                    )
+                    val s = frame.opticalState
+                    assertNotNull("Expected active chord for $slug", frame.activeChord)
+                    assertTrue(s.stageAngleRad.isFinite() && s.opticHalfAngleRad.isFinite())
+                    assertTrue(s.birefringence.isFinite() && s.birefringence > 0f)
+                    assertTrue(s.cutTiltRad.isFinite() && s.cutAzimuthRad.isFinite())
+                    val argb = ConoscopicOptics.evaluatePixelArgb(0.3f, 0.25f, s, true, scratchRay)
+                    assertTrue("Pixel inside unit circle must be opaque for $slug", (argb ushr 24) > 200)
+                    checkedChords++
+                }
+            }
+        }
+        assertTrue("Expected to validate real catalog chords", checkedChords > 50)
+    }
+}
