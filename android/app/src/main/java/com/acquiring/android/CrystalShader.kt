@@ -305,9 +305,15 @@ internal class CrystalUniformBuffers {
     fun fillFromState(
         state: ConoscopicOpticalState,
         nowNanos: Long,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal {
-        CrystalReverseEngineer.invertInto(state, crystal)
+        if (targetLockState != null) {
+            val scratch = ConoscopicMutableOpticalState().apply { copyFrom(state) }
+            CrystalReverseEngineer.invertMutableInto(scratch, crystal, targetLockState = targetLockState)
+        } else {
+            CrystalReverseEngineer.invertInto(state, crystal)
+        }
         return fillShared(
             stageAngleRad = state.stageAngleRad,
             cutTiltRad = state.cutTiltRad,
@@ -325,9 +331,10 @@ internal class CrystalUniformBuffers {
     fun fillFromMutableState(
         state: ConoscopicMutableOpticalState,
         nowNanos: Long,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal {
-        CrystalReverseEngineer.invertMutableInto(state, crystal)
+        CrystalReverseEngineer.invertMutableInto(state, crystal, targetLockState = targetLockState)
         return fillShared(
             stageAngleRad = state.stageAngleRad,
             cutTiltRad = state.cutTiltRad,
@@ -747,6 +754,7 @@ internal fun CrystalViewportCanvas(
     effectiveScaleState: State<String>,
     crystalStyle: CrystalVisualStyle,
     isPlaying: Boolean,
+    hudFrameState: State<ConoscopicHarmonicFrame?>? = null,
     modifier: Modifier = Modifier
 ) {
     val buffers = remember { CrystalUniformBuffers() }
@@ -769,12 +777,23 @@ internal fun CrystalViewportCanvas(
                 .drawWithCache {
                     onDrawBehind {
                         val nowNanos = frameClock.value
+                        val settledTarget = hudFrameState?.value?.opticalState
                         if (evaluateMutableOpticalState != null) {
                             val mutableState = evaluateMutableOpticalState(nowNanos)
-                            buffers.fillFromMutableState(mutableState, nowNanos, isPlaying)
+                            buffers.fillFromMutableState(
+                                state = mutableState,
+                                nowNanos = nowNanos,
+                                isPlaying = isPlaying,
+                                targetLockState = settledTarget
+                            )
                         } else if (evaluateOpticalState != null) {
                             val opticalState = evaluateOpticalState(nowNanos)
-                            buffers.fillFromState(opticalState, nowNanos, isPlaying)
+                            buffers.fillFromState(
+                                state = opticalState,
+                                nowNanos = nowNanos,
+                                isPlaying = isPlaying,
+                                targetLockState = settledTarget
+                            )
                         }
                         val modeColor = ringModeColor(effectiveScaleState.value)
                         val nativeCanvas = drawContext.canvas.nativeCanvas

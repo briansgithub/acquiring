@@ -1405,6 +1405,7 @@ private fun ConoscopicCrystalStageCard(
                         effectiveScaleState = effectiveScaleState,
                         crystalStyle = preferences.crystalStyle,
                         isPlaying = isPlaying,
+                        hudFrameState = hudFrameState,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1475,6 +1476,7 @@ private fun ConoscopicCrystalPanel(
                         effectiveScaleState = effectiveScaleState,
                         crystalStyle = preferences.crystalStyle,
                         isPlaying = isPlaying,
+                        hudFrameState = hudFrameState,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1672,6 +1674,8 @@ private fun ConoscopicCrystalTelemetryHost(
     }
     val signSymbol = if (crystal.opticSign >= 0f) "+" else "−"
     val summary = buildString {
+        append(crystal.system.harmonicRoleLabel)
+        append("  ·  ")
         append(crystal.system.label)
         append(" ")
         append(crystal.pointGroup)

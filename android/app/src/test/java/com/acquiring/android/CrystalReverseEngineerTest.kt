@@ -1,13 +1,23 @@
 package com.acquiring.android
 
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.graphics.Color
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -288,6 +298,350 @@ class CrystalReverseEngineerTest {
             assertEquals(fromImmutable.planeNy[i], fromMutable.planeNy[i], 1e-5f)
             assertEquals(fromImmutable.planeNz[i], fromMutable.planeNz[i], 1e-5f)
             assertEquals(fromImmutable.planeD[i], fromMutable.planeD[i], 1e-5f)
+        }
+    }
+
+    private fun testChordJson(
+        root: Int,
+        beat: Double,
+        duration: Double = 4.0,
+        type: Int = 5,
+        inversion: Int = 0,
+        applied: Int = 0,
+        borrowed: String = "",
+        adds: List<Int> = emptyList(),
+        alterations: List<String> = emptyList(),
+        suspensions: List<Int> = emptyList(),
+        omits: List<Int> = emptyList(),
+        substitutions: List<String> = emptyList(),
+        isRest: Boolean = false
+    ): JsonObject = buildJsonObject {
+        put("root", root)
+        put("beat", beat)
+        put("duration", duration)
+        put("type", type)
+        put("inversion", inversion)
+        put("applied", applied)
+        put("borrowed", borrowed)
+        put("adds", buildJsonArray { adds.forEach { add(JsonPrimitive(it)) } })
+        put("alterations", buildJsonArray { alterations.forEach { add(JsonPrimitive(it)) } })
+        put("suspensions", buildJsonArray { suspensions.forEach { add(JsonPrimitive(it)) } })
+        put("omits", buildJsonArray { omits.forEach { add(JsonPrimitive(it)) } })
+        put("substitutions", buildJsonArray { substitutions.forEach { add(JsonPrimitive(it)) } })
+        put("isRest", isRest)
+    }
+
+    private fun testSection(
+        tonic: String,
+        scale: String,
+        chords: List<JsonObject>,
+        notes: JsonArray = buildJsonArray {}
+    ): ExtractedSection = ExtractedSection(
+        sectionName = "Test",
+        chords = chords,
+        notes = notes,
+        metadata = buildJsonObject {
+            put("keys", buildJsonArray {
+                add(buildJsonObject { put("beat", 1); put("tonic", tonic); put("scale", scale) })
+            })
+            put("tempos", buildJsonArray { add(buildJsonObject { put("beat", 1); put("bpm", 120) }) })
+            put("meters", buildJsonArray { add(buildJsonObject { put("beat", 1); put("numBeats", 4); put("beatUnit", 1) }) })
+            put("endBeat", 65)
+        }
+    )
+
+    private fun chordCrystalAt(data: ConoscopicSectionData, beat: Double, prefs: ConoscopicVisualPreferences = ConoscopicVisualPreferences(includeMelody = false)): ReverseEngineeredCrystal {
+        val frame = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            sectionData = data,
+            beat = beat,
+            globalTranspose = 0,
+            isSimpleMode = false,
+            useRelativeIonianContext = false,
+            melodyChordBalance = 0.5f,
+            preferences = prefs
+        )
+        return CrystalReverseEngineer.invert(frame.opticalState)
+    }
+
+    @Test
+    fun functionalHarmonyAndModesMapCleanlyAcrossAllSevenSystemsAndCalcite() {
+        val majorData = ConoscopicHarmonicMapper.buildSectionData(
+            testSection(
+                "C", "major",
+                listOf(
+                    testChordJson(root = 1, beat = 1.0, omits = listOf(3)), // I5 power dyad -> Isometric
+                    testChordJson(root = 1, beat = 5.0), // I -> Tetragonal Zircon
+                    testChordJson(root = 3, beat = 9.0), // iii -> Trigonal (R) Citrine
+                    testChordJson(root = 6, beat = 13.0), // vi -> Trigonal (L) Amethyst
+                    testChordJson(root = 4, beat = 17.0), // IV -> Orthorhombic Imperial Topaz
+                    testChordJson(root = 2, beat = 21.0), // ii -> Orthorhombic Tanzanite
+                    testChordJson(root = 5, beat = 25.0), // V -> Monoclinic Kunzite
+                    testChordJson(root = 5, beat = 29.0, type = 7), // V7 -> Monoclinic Azurite
+                    testChordJson(root = 7, beat = 33.0, type = 7), // viiø7 -> Triclinic Kyanite
+                    testChordJson(root = 5, beat = 37.0, type = 7, alterations = listOf("b9")) // V7b9 -> Triclinic Rhodonite
+                )
+            ),
+            emptyList()
+        )
+
+        val cI5 = chordCrystalAt(majorData, 1.5)
+        val cI = chordCrystalAt(majorData, 5.5)
+        val ciii = chordCrystalAt(majorData, 9.5)
+        val cvi = chordCrystalAt(majorData, 13.5)
+        val cIV = chordCrystalAt(majorData, 17.5)
+        val cii = chordCrystalAt(majorData, 21.5)
+        val cV = chordCrystalAt(majorData, 25.5)
+        val cV7 = chordCrystalAt(majorData, 29.5)
+        val cvii7 = chordCrystalAt(majorData, 33.5)
+        val cV7b9 = chordCrystalAt(majorData, 37.5)
+
+        assertEquals(CrystalSystem.ISOMETRIC, cI5.system)
+        assertEquals("Pyrope Garnet", cI5.mineral.name)
+        assertEquals(CrystalSystem.TETRAGONAL, cI.system)
+        assertEquals("Hyacinth Zircon", cI.mineral.name)
+        assertEquals(CrystalSystem.TRIGONAL, ciii.system)
+        assertEquals("32 (R)", ciii.pointGroup)
+        assertEquals("Citrine Quartz", ciii.mineral.name)
+        assertEquals(CrystalSystem.TRIGONAL, cvi.system)
+        assertEquals("32 (L)", cvi.pointGroup)
+        assertEquals("Amethyst Quartz", cvi.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cIV.system)
+        assertEquals("Imperial Topaz", cIV.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cii.system)
+        assertEquals("Tanzanite", cii.mineral.name)
+        assertEquals(CrystalSystem.MONOCLINIC, cV.system)
+        assertEquals("Kunzite", cV.mineral.name)
+        assertEquals(CrystalSystem.MONOCLINIC, cV7.system)
+        assertEquals("Azurite", cV7.mineral.name)
+        assertEquals(CrystalSystem.TRICLINIC, cvii7.system)
+        assertEquals("Kyanite", cvii7.mineral.name)
+        assertEquals(CrystalSystem.TRICLINIC, cV7b9.system)
+        assertEquals("Rhodonite", cV7b9.mineral.name)
+
+        // Minor key: i -> Hexagonal Emerald; i7 -> Hexagonal Calcite 3̄m; III -> Trigonal (R); VI -> Trigonal (L)
+        val minorData = ConoscopicHarmonicMapper.buildSectionData(
+            testSection(
+                "A", "minor",
+                listOf(
+                    testChordJson(root = 1, beat = 1.0), // i -> Hexagonal 6/mmm Emerald
+                    testChordJson(root = 1, beat = 5.0, type = 7), // i7 -> Hexagonal 3̄m Calcite Rhombohedron
+                    testChordJson(root = 3, beat = 9.0), // III -> Trigonal (R) Citrine
+                    testChordJson(root = 6, beat = 13.0), // VI -> Trigonal (L) Amethyst
+                    testChordJson(root = 7, beat = 17.0) // VII (bVII) -> Orthorhombic Peridot
+                )
+            ),
+            emptyList()
+        )
+        val ci = chordCrystalAt(minorData, 1.5)
+        val ci7 = chordCrystalAt(minorData, 5.5)
+        val cIII = chordCrystalAt(minorData, 9.5)
+        val cVI = chordCrystalAt(minorData, 13.5)
+        val cbVII = chordCrystalAt(minorData, 17.5)
+
+        assertEquals(CrystalSystem.HEXAGONAL, ci.system)
+        assertEquals("6/mmm", ci.pointGroup)
+        assertEquals("Emerald Beryl", ci.mineral.name)
+        assertEquals(CrystalSystem.HEXAGONAL, ci7.system)
+        assertEquals("3̄m", ci7.pointGroup)
+        assertEquals("Calcite Rhombohedron", ci7.habitName)
+        assertEquals(CrystalSystem.TRIGONAL, cIII.system)
+        assertEquals("32 (R)", cIII.pointGroup)
+        assertEquals(CrystalSystem.TRIGONAL, cVI.system)
+        assertEquals("32 (L)", cVI.pointGroup)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cbVII.system)
+        assertEquals("Peridot", cbVII.mineral.name)
+
+        // Modal character: Harmonic Minor i -> Ruby; Phrygian bII -> Monoclinic; Locrian i° -> Triclinic Kyanite
+        val hMinData = ConoscopicHarmonicMapper.buildSectionData(
+            testSection("A", "harmonicMinor", listOf(testChordJson(root = 1, beat = 1.0), testChordJson(root = 3, beat = 5.0))),
+            emptyList()
+        )
+        assertEquals("Ruby Corundum", chordCrystalAt(hMinData, 1.5).mineral.name)
+        assertEquals(CrystalSystem.TRICLINIC, chordCrystalAt(hMinData, 5.5).system) // III+ augmented
+
+        val phrData = ConoscopicHarmonicMapper.buildSectionData(
+            testSection("E", "phrygian", listOf(testChordJson(root = 2, beat = 1.0))),
+            emptyList()
+        )
+        assertEquals(CrystalSystem.MONOCLINIC, chordCrystalAt(phrData, 1.5).system) // Phrygian bII
+
+        val locData = ConoscopicHarmonicMapper.buildSectionData(
+            testSection("B", "locrian", listOf(testChordJson(root = 1, beat = 1.0))),
+            emptyList()
+        )
+        val locCrystal = chordCrystalAt(locData, 1.5)
+        assertEquals(CrystalSystem.TRICLINIC, locCrystal.system)
+        assertEquals("Kyanite", locCrystal.mineral.name)
+    }
+
+    @Test
+    fun colorSchemeChangesPreserveCrystalSystemAndKeepDiverseMineralsInSodiumMode() {
+        val data = ConoscopicHarmonicMapper.buildSectionData(
+            testSection(
+                "C", "major",
+                listOf(
+                    testChordJson(root = 1, beat = 1.0), // I -> Zircon
+                    testChordJson(root = 6, beat = 5.0), // vi -> Amethyst
+                    testChordJson(root = 4, beat = 9.0), // IV -> Topaz
+                    testChordJson(root = 2, beat = 13.0), // ii -> Tanzanite
+                    testChordJson(root = 5, beat = 17.0), // V -> Kunzite
+                    testChordJson(root = 5, beat = 21.0, type = 7), // V7 -> Azurite
+                    testChordJson(root = 7, beat = 25.0, type = 7) // viiø7 -> Kyanite
+                )
+            ),
+            emptyList()
+        )
+
+        val beats = listOf(1.5, 5.5, 9.5, 13.5, 17.5, 21.5, 25.5)
+        val referenceSystems = beats.map { chordCrystalAt(data, it).system }
+
+        for (scheme in ConoscopicColorScheme.entries) {
+            val prefs = ConoscopicVisualPreferences(colorScheme = scheme, includeMelody = false)
+            val systems = beats.map { chordCrystalAt(data, it, prefs).system }
+            assertEquals("CrystalSystem must be invariant under color scheme $scheme", referenceSystems, systems)
+        }
+
+        val sodiumPrefs = ConoscopicVisualPreferences(colorScheme = ConoscopicColorScheme.SODIUM, includeMelody = false)
+        val sodiumMinerals = beats.map { chordCrystalAt(data, it, sodiumPrefs).mineral.name }.toSet()
+        assertEquals(
+            "Monochrome Sodium scheme must still resolve all 7 distinct minerals without collapsing",
+            7,
+            sodiumMinerals.size
+        )
+        assertTrue(sodiumMinerals.contains("Amethyst Quartz"))
+        assertTrue(sodiumMinerals.contains("Azurite"))
+        assertTrue(sodiumMinerals.contains("Tanzanite"))
+        assertTrue(sodiumMinerals.contains("Kyanite"))
+    }
+
+    @Test
+    fun splitMelodyScaleDegreesFollowUnifiedSevenSystemSymmetryLadder() {
+        val chords = listOf(
+            testChordJson(root = 1, beat = 1.0, duration = 20.0, type = 5) // C major I held
+        )
+        val melody = listOf(
+            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false),  // 1̂ steady -> Tetragonal
+            MelodyNote(sd = "3", beat = 3.0, duration = 2.0, octave = 0, isRest = false),  // 3̂ ascending -> Trigonal (R)
+            MelodyNote(sd = "4", beat = 5.0, duration = 2.0, octave = 0, isRest = false),  // 4̂ passing -> Monoclinic
+            MelodyNote(sd = "#4", beat = 7.0, duration = 2.0, octave = 0, isRest = false), // #4̂ chromatic -> Triclinic
+            MelodyNote(sd = "5", beat = 9.0, duration = 2.0, octave = 0, isRest = false)   // 5̂ stepwise -> Tetragonal
+            // Beat 11..15: Melody rest -> Isometric
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(testSection("C", "major", chords), melody)
+        val prefs = ConoscopicVisualPreferences(splitChordAndMelody = true)
+
+        fun melCrystal(beat: Double): ReverseEngineeredCrystal {
+            val frame = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                sectionData = data, beat = beat, globalTranspose = 0,
+                useRelativeIonianContext = false, preferences = prefs
+            )
+            return CrystalReverseEngineer.invert(frame.opticalState)
+        }
+
+        assertEquals(CrystalSystem.TETRAGONAL, melCrystal(1.5).system)
+        val m3 = melCrystal(3.5)
+        assertEquals(CrystalSystem.TRIGONAL, m3.system)
+        assertEquals("32 (R)", m3.pointGroup)
+        assertEquals(CrystalSystem.MONOCLINIC, melCrystal(5.5).system)
+        assertEquals(CrystalSystem.TRICLINIC, melCrystal(7.5).system)
+        assertEquals(CrystalSystem.TETRAGONAL, melCrystal(9.5).system)
+        assertEquals(CrystalSystem.ISOMETRIC, melCrystal(12.5).system)
+    }
+
+    @Test
+    fun targetSystemLockEliminatesPhantomIntermediateSystemPopsDuringSpringTransition() {
+        val data = ConoscopicHarmonicMapper.buildSectionData(
+            testSection(
+                "C", "major",
+                listOf(
+                    testChordJson(root = 1, beat = 1.0, type = 5), // I -> Tetragonal
+                    testChordJson(root = 5, beat = 5.0, type = 7)  // V7 -> Monoclinic Azurite
+                )
+            ),
+            emptyList()
+        )
+        val prefs = ConoscopicVisualPreferences(includeMelody = false)
+        val startState = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 1.5, 0, false, false, 0.5f, prefs).opticalState
+        val targetState = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 5.5, 0, false, false, 0.5f, prefs).opticalState
+
+        val smoother = ConoscopicStateSmoother()
+        val targetMut = ConoscopicMutableOpticalState().apply { copyFrom(targetState) }
+        val smoothedMut = ConoscopicMutableOpticalState()
+        val crystalOut = ReverseEngineeredCrystal()
+
+        var now = 1_000_000_000L
+        smoother.step(startState, now, bpm = 120.0, immediate = true)
+
+        // Step across 30 frames of the I -> V7 glide: system & mineral must stay locked to Monoclinic Azurite
+        var sawSmoothMidFlightTwoV = false
+        repeat(30) {
+            now += 16_666_667L
+            smoother.stepInto(targetMut, now, bpm = 120.0, out = smoothedMut)
+            CrystalReverseEngineer.invertMutableInto(smoothedMut, crystalOut, targetLockState = targetState)
+            assertEquals("Must not pop through phantom intermediate systems", CrystalSystem.MONOCLINIC, crystalOut.system)
+            assertEquals("Azurite", crystalOut.mineral.name)
+            if (crystalOut.opticAxialAngle2VDeg in 8f..36f) {
+                sawSmoothMidFlightTwoV = true
+            }
+        }
+        assertTrue("Continuous 2V should still animate smoothly while system is locked", sawSmoothMidFlightTwoV)
+    }
+
+    @Test
+    fun realCatalogSongsReachAllSevenCrystalSystemsWithValidMillerPlanes() {
+        val candidates = listOf(
+            File("../acquiring_data/catalog/harvested_songs.db"),
+            File("../../acquiring_data/catalog/harvested_songs.db"),
+            File("acquiring_data/catalog/harvested_songs.db")
+        )
+        val dbFile = candidates.firstOrNull { it.isFile }
+        assumeTrue("harvested_songs.db not present locally", dbFile != null)
+
+        val json = Json { ignoreUnknownKeys = true }
+        val blobs = mutableListOf<ByteArray>()
+        SQLiteDatabase.openDatabase(dbFile!!.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery(
+                "SELECT data_blob FROM harvested_songs WHERE rowid % 250 = 0 LIMIT 80",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    blobs += cursor.getBlob(0)
+                }
+            }
+        }
+        assertTrue(blobs.isNotEmpty())
+
+        val prefs = ConoscopicVisualPreferences(includeMelody = false)
+        val counts = mutableMapOf<CrystalSystem, Int>()
+        val out = ReverseEngineeredCrystal()
+
+        for (blob in blobs) {
+            val sections = json.decodeFromString<Map<String, ExtractedSection>>(DataUtils.decompress(blob))
+            for (section in sections.values) {
+                val facts = sectionPlaybackFacts(section)
+                val data = ConoscopicHarmonicMapper.buildSectionData(section, facts.melody)
+                for (chord in data.chords.take(12)) {
+                    val frame = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                        sectionData = data,
+                        beat = chord.startBeat + 0.05,
+                        globalTranspose = 0,
+                        isSimpleMode = false,
+                        useRelativeIonianContext = false,
+                        melodyChordBalance = 0.5f,
+                        preferences = prefs
+                    )
+                    CrystalReverseEngineer.invertInto(frame.opticalState, out)
+                    counts[out.system] = (counts[out.system] ?: 0) + 1
+                    assertTrue(out.planeCount in 12..CRYSTAL_MAX_PLANES)
+                    assertTrue(out.nAlpha <= out.nBeta + 1e-5f && out.nBeta <= out.nGamma + 1e-5f)
+                }
+            }
+        }
+
+        // All 7 crystal systems must be genuinely populated on real Hooktheory chords (zero dead systems!)
+        for (sys in CrystalSystem.entries) {
+            val n = counts[sys] ?: 0
+            assertTrue("Expected real catalog chords to populate $sys (got $n; counts=$counts)", n > 0)
         }
     }
 }

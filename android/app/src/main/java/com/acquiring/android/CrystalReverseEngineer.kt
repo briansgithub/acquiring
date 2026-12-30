@@ -26,15 +26,16 @@ internal enum class CrystalSystem(
     val label: String,
     val shortLabel: String,
     val defaultPointGroup: String,
-    val defaultBravais: String
+    val defaultBravais: String,
+    val harmonicRoleLabel: String
 ) {
-    ISOMETRIC("Isometric", "Cubic", "m3̄m", "cF"),
-    TETRAGONAL("Tetragonal", "Tetrag.", "4/mmm", "tI"),
-    TRIGONAL("Trigonal", "Trigon.", "32", "hP"),
-    HEXAGONAL("Hexagonal", "Hexag.", "6/mmm", "hP"),
-    ORTHORHOMBIC("Orthorhombic", "Orthorh.", "mmm", "oP"),
-    MONOCLINIC("Monoclinic", "Monocl.", "2/m", "mP"),
-    TRICLINIC("Triclinic", "Triclin.", "1̄", "aP")
+    ISOMETRIC("Isometric", "Cubic", "m3̄m", "cF", "Equilibrium"),
+    TETRAGONAL("Tetragonal", "Tetrag.", "4/mmm", "tI", "Major Tonic"),
+    TRIGONAL("Trigonal", "Trigon.", "32", "hP", "Tonic Color"),
+    HEXAGONAL("Hexagonal", "Hexag.", "6/mmm", "hP", "Minor Tonic"),
+    ORTHORHOMBIC("Orthorhombic", "Orthorh.", "mmm", "oP", "Predominant"),
+    MONOCLINIC("Monoclinic", "Monocl.", "2/m", "mP", "Dominant"),
+    TRICLINIC("Triclinic", "Triclin.", "1̄", "aP", "Altered Tension")
 }
 
 internal data class CrystalLatticeParameters(
@@ -276,10 +277,17 @@ internal object CrystalReverseEngineer {
     /**
      * Zero-allocation inverse crystallography solver reading directly from a [ConoscopicMutableOpticalState]
      * scratch buffer inside the 60 Hz draw pass (`SR-11`).
+     *
+     * When [targetLockState] is provided (the settled target optical state matching the HUD), the
+     * discrete crystallographic system, mineral species, and chiral handedness lock cleanly onto the
+     * target while all continuous parameters (`nAlpha..nGamma`, `2V`, lattice ratios/skew angles,
+     * optic axes, and Miller plane dimensions) animate smoothly from the spring-smoothed [state] —
+     * eliminating phantom intermediate polyhedron pops mid-transition.
      */
     fun invertMutableInto(
         state: ConoscopicMutableOpticalState,
-        out: ReverseEngineeredCrystal
+        out: ReverseEngineeredCrystal,
+        targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal = invertCore(
         birefringenceRaw = state.birefringence,
         opticHalfAngleRad = state.opticHalfAngleRad,
@@ -289,8 +297,66 @@ internal object CrystalReverseEngineer {
         thicknessScale = state.thicknessScale,
         overallIntensity = state.overallIntensity,
         lines = state.lines,
-        out = out
+        out = out,
+        targetLockState = targetLockState
     )
+
+    internal fun classifySystem(state: ConoscopicOpticalState): CrystalSystem {
+        val dn = state.birefringence.coerceIn(0.001f, 0.12f)
+        val vRad = state.opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
+        val twoVDeg = (vRad * 2f * RAD_TO_DEG).coerceIn(0f, 90f)
+        val sign = if (state.opticSign >= 0f) 1f else -1f
+        val cutTiltDeg = abs(state.cutTiltRad * RAD_TO_DEG).coerceIn(0f, 35f)
+        val absRho = abs(state.opticalActivityRad)
+        val isRest = state.lines.isEmpty() || state.overallIntensity < 0.25f
+        return classifySystemCore(
+            isRest = isRest,
+            twoVDeg = twoVDeg,
+            dn = dn,
+            sign = sign,
+            cutTiltDeg = cutTiltDeg,
+            absRho = absRho
+        )
+    }
+
+    private fun classifySystemCore(
+        isRest: Boolean,
+        twoVDeg: Float,
+        dn: Float,
+        sign: Float,
+        cutTiltDeg: Float,
+        absRho: Float
+    ): CrystalSystem = when {
+        // 1. Isometric (48 ops): rest or ultra-low-strain open tonic power dyad / unison
+        isRest || (twoVDeg < 2.0f && dn <= 0.016f && absRho < 0.06f && cutTiltDeg < 6f) ->
+            CrystalSystem.ISOMETRIC
+
+        // 2. Trigonal Chiral (32 R/L): near-uniaxial Airy spiral gyrotropy (vi, iii, Isus, Imaj7, expressive triad melody)
+        twoVDeg <= 10.0f && absRho >= 0.14f ->
+            CrystalSystem.TRIGONAL
+
+        // 3. Tetragonal (4/mmm): uniaxial positive non-chiral (Major / Lydian / Mixolydian Tonic)
+        twoVDeg <= 10.0f && sign >= 0f ->
+            CrystalSystem.TETRAGONAL
+
+        // 4. Hexagonal (6/mmm or 3̄m Calcite): uniaxial negative non-chiral (Minor / Dorian / Phrygian Tonic)
+        twoVDeg <= 10.0f && sign < 0f ->
+            CrystalSystem.HEXAGONAL
+
+        // 5. Triclinic (1̄ / 1): doubly-oblique extreme asymmetry (dim7, Locrian i°, aug, altered/tritone-sub, steep inv)
+        twoVDeg >= 52.0f ||
+            (twoVDeg >= 44.0f && cutTiltDeg >= 16.0f) ||
+            (dn >= 0.050f && cutTiltDeg >= 13.0f) ->
+            CrystalSystem.TRICLINIC
+
+        // 6. Monoclinic (2/m or 2): single-axis oblique biaxial (Dominant V/V7, vii°, borrowed, applied, inverted biaxial)
+        twoVDeg >= 38.0f || cutTiltDeg >= 9.0f || absRho >= 0.30f ->
+            CrystalSystem.MONOCLINIC
+
+        // 7. Orthorhombic (mmm): upright symmetric biaxial (Subdominant / Predominant IV, iv, ii, bVII)
+        else ->
+            CrystalSystem.ORTHORHOMBIC
+    }
 
     private fun invertCore(
         birefringenceRaw: Float,
@@ -301,7 +367,8 @@ internal object CrystalReverseEngineer {
         thicknessScale: Float,
         overallIntensity: Float,
         lines: List<ConoscopicSpectralLine>,
-        out: ReverseEngineeredCrystal
+        out: ReverseEngineeredCrystal,
+        targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal {
         val dn = birefringenceRaw.coerceIn(0.001f, 0.12f)
         val vRad = opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
@@ -324,32 +391,65 @@ internal object CrystalReverseEngineer {
             (nGamma - dn * sin2V).coerceIn(nAlpha, nGamma)
         }
 
-        // 2. Classify Crystal System via Neumann's Principle
-        val system = when {
-            isRest || (twoVDeg < 1.5f && dn < 0.018f && absRho < 0.05f) -> CrystalSystem.ISOMETRIC
-            twoVDeg < 5f && sign >= 0f && absRho >= 0.08f -> CrystalSystem.TRIGONAL
-            twoVDeg < 5f && sign >= 0f -> CrystalSystem.TETRAGONAL
-            twoVDeg < 5f && sign < 0f -> CrystalSystem.HEXAGONAL
-            (twoVDeg >= 46f && cutTiltDeg >= 16f) || (dn >= 0.052f && cutTiltDeg >= 12f) -> CrystalSystem.TRICLINIC
-            twoVDeg >= 38f || cutTiltDeg >= 10f || absRho >= 0.22f -> CrystalSystem.MONOCLINIC
-            else -> CrystalSystem.ORTHORHOMBIC
+        // 2. Classify Crystal System via Neumann's Principle (locked to settled target during spring glides)
+        val lockDn: Float
+        val lockTwoVDeg: Float
+        val lockSign: Float
+        val lockAbsRho: Float
+        val lockChirality: Float
+        val lockLines: List<ConoscopicSpectralLine>
+        val system: CrystalSystem
+        if (targetLockState != null) {
+            lockDn = targetLockState.birefringence.coerceIn(0.001f, 0.12f)
+            val lockVRad = targetLockState.opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
+            lockTwoVDeg = (lockVRad * 2f * RAD_TO_DEG).coerceIn(0f, 90f)
+            lockSign = if (targetLockState.opticSign >= 0f) 1f else -1f
+            val lockTiltDeg = abs(targetLockState.cutTiltRad * RAD_TO_DEG).coerceIn(0f, 35f)
+            lockAbsRho = abs(targetLockState.opticalActivityRad)
+            lockChirality = (targetLockState.opticalActivityRad / 0.85f).coerceIn(-1f, 1f)
+            lockLines = targetLockState.lines
+            val lockRest = lockLines.isEmpty() || targetLockState.overallIntensity < 0.25f
+            system = classifySystemCore(
+                isRest = lockRest,
+                twoVDeg = lockTwoVDeg,
+                dn = lockDn,
+                sign = lockSign,
+                cutTiltDeg = lockTiltDeg,
+                absRho = lockAbsRho
+            )
+        } else {
+            lockDn = dn
+            lockTwoVDeg = twoVDeg
+            lockSign = sign
+            lockAbsRho = absRho
+            lockChirality = chirality
+            lockLines = lines
+            system = classifySystemCore(
+                isRest = isRest,
+                twoVDeg = twoVDeg,
+                dn = dn,
+                sign = sign,
+                cutTiltDeg = cutTiltDeg,
+                absRho = absRho
+            )
         }
 
+        val isCalciteHabit = system == CrystalSystem.HEXAGONAL && lockDn >= 0.033f
         val pointGroup = when (system) {
             CrystalSystem.ISOMETRIC -> "m3̄m"
             CrystalSystem.TETRAGONAL -> "4/mmm"
-            CrystalSystem.TRIGONAL -> if (chirality >= 0f) "32 (R)" else "32 (L)"
-            CrystalSystem.HEXAGONAL -> if (dn > 0.050f) "3̄m" else "6/mmm"
+            CrystalSystem.TRIGONAL -> if (lockChirality >= 0f) "32 (R)" else "32 (L)"
+            CrystalSystem.HEXAGONAL -> if (isCalciteHabit) "3̄m" else "6/mmm"
             CrystalSystem.ORTHORHOMBIC -> "mmm"
-            CrystalSystem.MONOCLINIC -> if (absRho >= 0.22f) "2" else "2/m"
-            CrystalSystem.TRICLINIC -> if (absRho >= 0.25f) "1" else "1̄"
+            CrystalSystem.MONOCLINIC -> if (lockAbsRho >= 0.28f) "2" else "2/m"
+            CrystalSystem.TRICLINIC -> if (lockAbsRho >= 0.35f) "1" else "1̄"
         }
 
         val habitName = when (system) {
             CrystalSystem.ISOMETRIC -> "Cuboctahedral Gem"
             CrystalSystem.TETRAGONAL -> "Dipyramidal Prism"
-            CrystalSystem.TRIGONAL -> if (chirality >= 0f) "Right Quartz Point" else "Left Quartz Point"
-            CrystalSystem.HEXAGONAL -> if (dn > 0.050f) "Calcite Rhombohedron" else "Hexagonal Prism"
+            CrystalSystem.TRIGONAL -> if (lockChirality >= 0f) "Right Quartz Point" else "Left Quartz Point"
+            CrystalSystem.HEXAGONAL -> if (isCalciteHabit) "Calcite Rhombohedron" else "Hexagonal Prism"
             CrystalSystem.ORTHORHOMBIC -> "Faceted Orthorhombic Gem"
             CrystalSystem.MONOCLINIC -> "Oblique Monoclinic Prism"
             CrystalSystem.TRICLINIC -> "Skewed Triclinic Blade"
@@ -403,8 +503,15 @@ internal object CrystalReverseEngineer {
             }
         }
 
-        // 4. Match real-world mineral specimen from crystal system + dominant weighted optical hue
-        val mineral = matchMineral(system, lines)
+        // 4. Match real-world mineral specimen using intrinsic crystallography + scheme-invariant frequency
+        val mineral = matchMineral(
+            system = system,
+            opticSign = lockSign,
+            chirality = lockChirality,
+            dn = lockDn,
+            twoVDeg = lockTwoVDeg,
+            lines = lockLines
+        )
 
         out.system = system
         out.pointGroup = pointGroup
@@ -417,15 +524,15 @@ internal object CrystalReverseEngineer {
         out.opticAxialAngle2VDeg = twoVDeg
         out.opticSign = sign
         out.birefringence = dn
-        out.chirality = chirality
+        out.chirality = lockChirality
         out.lattice = CrystalLatticeParameters(cellA, cellB, cellC, alphaDeg, betaDeg, gammaDeg)
         out.mineral = mineral
 
         // 5. Compute Direct & Reciprocal Lattice Basis -> Exact Miller-Index Half-Spaces + Unit Cell
         populateReciprocalPlanesAndCell(
             system = system,
-            dn = dn,
-            chirality = chirality,
+            isCalciteHabit = isCalciteHabit,
+            chirality = lockChirality,
             a = cellA,
             b = cellB,
             c = cellC,
@@ -441,49 +548,96 @@ internal object CrystalReverseEngineer {
     internal fun matchMineral(
         system: CrystalSystem,
         lines: List<ConoscopicSpectralLine>
+    ): MineralSpecimenProfile = matchMineral(
+        system = system,
+        opticSign = when (system) {
+            CrystalSystem.HEXAGONAL -> -1f
+            else -> 1f
+        },
+        chirality = 0f,
+        dn = 0.024f,
+        twoVDeg = when (system) {
+            CrystalSystem.MONOCLINIC -> 42f
+            CrystalSystem.TRICLINIC -> 56f
+            CrystalSystem.ORTHORHOMBIC -> 30f
+            else -> 0f
+        },
+        lines = lines
+    )
+
+    internal fun matchMineral(
+        system: CrystalSystem,
+        opticSign: Float,
+        chirality: Float,
+        dn: Float,
+        twoVDeg: Float,
+        lines: List<ConoscopicSpectralLine>
     ): MineralSpecimenProfile {
         var rSum = 0f
         var gSum = 0f
         var bSum = 0f
+        var freqSum = 0f
         var wSum = 0f
+        var allSodiumLike = lines.isNotEmpty()
         for (line in lines) {
             val w = line.weight.coerceAtLeast(0.01f)
             rSum += line.linearR * w
             gSum += line.linearG * w
             bSum += line.linearB * w
+            freqSum += line.opticalFrequencyTHz * w
             wSum += w
+            if (!(line.linearR > 0.70f && line.linearG > 0.30f && line.linearB < 0.22f)) {
+                allSodiumLike = false
+            }
         }
         val r = if (wSum > 0f) rSum / wSum else 1f
         val g = if (wSum > 0f) gSum / wSum else 0.5f
         val b = if (wSum > 0f) bSum / wSum else 0.2f
+        val meanFreqTHz = if (wSum > 0f) freqSum / wSum else CONOSCOPIC_TONIC_ANCHOR_THZ
 
-        val isCool = b > r * 0.96f
-        val isGreenMid = !isCool && g > r * 0.88f && g > b * 1.10f
+        // Ignore monochrome UI color palettes (e.g. Sodium 589nm amber) so all 16 minerals stay reachable
+        val rgbCool = !allSodiumLike && wSum > 0f && b > r * 0.96f
+        val rgbGreenMid = !allSodiumLike && wSum > 0f && !rgbCool && g > r * 0.88f && g > b * 1.10f
+
+        val singleLineCool = lines.size == 1 && rgbCool
 
         return when (system) {
-            CrystalSystem.ISOMETRIC -> if (isCool) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
-            CrystalSystem.TETRAGONAL -> if (isCool) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
-            CrystalSystem.TRIGONAL -> if (isCool) MINERAL_AMETHYST else MINERAL_CITRINE
+            CrystalSystem.ISOMETRIC ->
+                if (opticSign < 0f || singleLineCool || meanFreqTHz >= 575f) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
+
+            CrystalSystem.TETRAGONAL ->
+                if (dn < 0.021f || singleLineCool || meanFreqTHz >= 590f) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
+
+            CrystalSystem.TRIGONAL ->
+                if (chirality < -0.02f || (abs(chirality) <= 0.02f && (singleLineCool || opticSign < 0f))) {
+                    MINERAL_AMETHYST
+                } else {
+                    MINERAL_CITRINE
+                }
+
             CrystalSystem.HEXAGONAL -> when {
-                isCool -> MINERAL_AQUAMARINE
-                isGreenMid -> MINERAL_EMERALD
-                else -> MINERAL_RUBY
+                dn >= 0.033f || dn <= 0.0213f || singleLineCool || meanFreqTHz >= 595f -> MINERAL_AQUAMARINE
+                dn >= 0.0235f -> MINERAL_RUBY
+                else -> MINERAL_EMERALD
             }
 
             CrystalSystem.ORTHORHOMBIC -> when {
-                isCool -> MINERAL_TANZANITE
-                isGreenMid -> MINERAL_PERIDOT
+                opticSign < 0f || singleLineCool -> MINERAL_TANZANITE
+                rgbGreenMid || meanFreqTHz >= 555f -> MINERAL_PERIDOT
                 else -> MINERAL_IMPERIAL_TOPAZ
             }
 
-            CrystalSystem.MONOCLINIC -> if (isCool) MINERAL_AZURITE else MINERAL_KUNZITE
-            CrystalSystem.TRICLINIC -> if (isCool) MINERAL_KYANITE else MINERAL_RHODONITE
+            CrystalSystem.MONOCLINIC ->
+                if (opticSign < 0f || twoVDeg >= 45f || singleLineCool) MINERAL_AZURITE else MINERAL_KUNZITE
+
+            CrystalSystem.TRICLINIC ->
+                if (opticSign < 0f || singleLineCool) MINERAL_KYANITE else MINERAL_RHODONITE
         }
     }
 
     private fun populateReciprocalPlanesAndCell(
         system: CrystalSystem,
-        dn: Float,
+        isCalciteHabit: Boolean,
         chirality: Float,
         a: Float,
         b: Float,
@@ -617,7 +771,7 @@ internal object CrystalReverseEngineer {
             }
 
             CrystalSystem.HEXAGONAL -> {
-                if (dn > 0.050f) {
+                if (isCalciteHabit) {
                     // Calcite high-birefringence rhombohedron {10-11} + subtle prism bevels = 12 faces
                     val dRhomb = 0.56f
                     addMillerPlane(1f, 0f, 0.85f, dRhomb); addMillerPlane(-1f, 1f, 0.85f, dRhomb); addMillerPlane(0f, -1f, 0.85f, dRhomb)

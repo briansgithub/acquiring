@@ -680,6 +680,7 @@ internal object ConoscopicHarmonicMapper {
             chromaticToneCount = chromaticToneCount,
             inversion = inversion
         )
+        val opticSign = computeOpticSign(chordQuality, keyScale)
         val opticHalfAngleDeg = computeOpticHalfAngleDeg(
             chord = chord,
             keyScale = keyScale,
@@ -689,20 +690,51 @@ internal object ConoscopicHarmonicMapper {
             hasModalCharacteristicTone = hasModalChar,
             hasTritone = hasTritone,
             chromaticToneCount = chromaticToneCount,
+            isMajorLocked = isMajorLocked,
+            chordQuality = chordQuality,
+            inversion = inversion,
+            opticSign = opticSign
+        )
+        val birefringence = computeBirefringence(
+            chord = chord,
+            hasTritone = hasTritone,
+            chromaticToneCount = chromaticToneCount,
+            rootDegree = rootDegree,
+            keyScale = keyScale,
+            isMajorLocked = isMajorLocked,
+            modalBrightness = profile.brightnessNormalized
+        )
+        val harmonicLeanDeg = computeHarmonicLeanDeg(
+            chord = chord,
+            keyScale = keyScale,
+            rootDegree = rootDegree,
+            hasLeadingTone = hasLeadingTone,
+            hasTritone = hasTritone,
+            chromaticToneCount = chromaticToneCount,
+            chordQuality = chordQuality,
             isMajorLocked = isMajorLocked
         )
-        val opticSign = computeOpticSign(chordQuality, keyScale)
-        val birefringence = computeBirefringence(chord, hasTritone, chromaticToneCount)
-        val cutTiltDeg = computeCutTiltDeg(inversion, hasPedal, chromaticToneCount)
+        val cutTiltDeg = computeCutTiltDeg(
+            inversion = inversion,
+            hasPedal = hasPedal,
+            chromaticToneCount = chromaticToneCount,
+            harmonicLeanDeg = harmonicLeanDeg
+        )
         val cutAzimuthRad = computeCutAzimuthRad(inversion, rootMidi, bassMidi, hasPedal, signedFifths)
         val baseOpticalActivityRad = computeChordOpticalActivityRad(
             chord = chord,
+            keyScale = keyScale,
+            rootDegree = rootDegree,
             hasTritone = hasTritone,
             hasLeadingTone = hasLeadingTone,
             hasModalCharacteristicTone = hasModalChar && rootDegree != 1,
             chromaticToneCount = chromaticToneCount,
             signedFifths = signedFifths,
-            modalBrightness = profile.brightnessNormalized
+            modalBrightness = profile.brightnessNormalized,
+            chordQuality = chordQuality,
+            opticSign = opticSign,
+            inversion = inversion,
+            isMajorLocked = isMajorLocked
         )
         val dispersion = (0.10f + 0.14f * harmonicTension + chromaticToneCount * 0.03f +
             (if (hasModalChar && rootDegree != 1) 0.02f else 0f) +
@@ -824,7 +856,7 @@ internal object ConoscopicHarmonicMapper {
             val restingState = ConoscopicOpticalState(
                 stageAngleRad = 0f,
                 opticHalfAngleRad = 0f,
-                birefringence = 0.020f,
+                birefringence = 0.012f,
                 opticSign = defaultSign,
                 cutTiltRad = 0f,
                 cutAzimuthRad = 0f,
@@ -911,18 +943,26 @@ internal object ConoscopicHarmonicMapper {
             applyDiscreteBandStagger(normalizedHudLines, preferences)
         }
 
-        // Chord-tone relationship -> biaxial split (triad tones fuse; non-chord / modal tendency tones split wide)
+        // Scale-degree & chord-tone relationship -> 7-step crystallographic symmetry ladder:
+        // 1̂/5̂ steady pillar -> uniaxial (Tetragonal/Hexagonal); 3̂/6̂ or expressive triad leap -> chiral Trigonal;
+        // 4̂/2̂ or extension -> upright Orthorhombic; 7̂/tendency/passing -> leaning Monoclinic; chromatic/tritone -> Triclinic
         val melPc = Math.floorMod(melody.midiNote, 12)
-        val isTriadTone = chord?.triadPitchClasses?.any { it == melPc } ?: (degNum == 1 || degNum == 5)
+        val isTriadTone = chord?.triadPitchClasses?.any { it == melPc } ?: (degNum == 1 || degNum == 5 || degNum == 3)
         val isChordTone = chord?.chordPitchClasses?.any { it == melPc } ?: isTriadTone
+        val absInterval = abs(melody.intervalFromPrevSemitones)
+        val isTritoneDegree = semitones == 6
+        val isLocrianTritone = isTritoneDegree && canonicalScaleName(effectiveScale) == "locrian"
+        val isLeadingOrPhrygianTendency = degNum == 7 ||
+            (isModalChar && (semitones == 1 || semitones == 6 || semitones == 11))
 
         val halfAngleDeg = when {
-            isChrom -> 26f
-            !isChordTone -> 22f + (if (isModalChar || degNum == 7 || degNum == 4) 4f else 0f)
-            !isTriadTone -> 13f // chord 7th/9th extension
-            degNum == 1 -> 0f // tonic chord tone: serene uniaxial cross
-            isModalChar -> 8f // characteristic modal color tone inside triad (e.g. b3/b6/#4/b2)
-            else -> 5f
+            isChrom || isLocrianTritone -> 27.5f
+            !isChordTone -> if (isLeadingOrPhrygianTendency || isTritoneDegree) 23f else 20.5f
+            !isTriadTone -> 14.5f // chord 7th/9th extension -> Orthorhombic
+            degNum == 7 -> 21f // leading tone even inside V/vii° -> leaning Monoclinic
+            (degNum == 1 || degNum == 5) && absInterval <= 2 && !isModalChar -> 0f // pure uniaxial pillar
+            degNum == 1 || degNum == 5 || degNum == 3 || degNum == 6 -> 3.0f // expressive triad/mediant -> chiral Trigonal
+            else -> 14.0f // 4̂ / 2̂ diatonic predominant pillar -> upright Orthorhombic
         }
 
         // Melody scale-degree stage azimuth + gentle beat precession while playing
@@ -936,7 +976,8 @@ internal object ConoscopicHarmonicMapper {
 
         // Pitch height -> birefringence (low notes = calm 2.5 rings, high notes = 7+ crisp rings)
         val heightT = ((melody.midiNote - 48f) / 36f).coerceIn(0f, 1f)
-        val birefringence = (0.020f + 0.036f * heightT + if (isChrom) 0.008f else 0f).coerceIn(0.018f, 0.072f)
+        val birefringence = (0.020f + 0.036f * heightT + if (isChrom || isLocrianTritone) 0.012f else 0f)
+            .coerceIn(0.018f, 0.076f)
 
         // Ascending melodic leaps expand rings outward; descending steps contract inward
         val leapFactor = (melody.intervalFromPrevSemitones.coerceIn(-12, 12) / 12f)
@@ -944,19 +985,22 @@ internal object ConoscopicHarmonicMapper {
         val thicknessScale = (1f + 0.14f * melEnv + 0.24f * leapFactor * melEnv + beatPulse)
             .coerceIn(0.74f, 1.44f)
 
-        // Contour chirality -> SU(2) Airy spiral
+        // Contour chirality -> SU(2) Airy spiral aligned with crystal symmetry tier
         val opticalActivityRad = computeMelodyOpticalActivityRad(
             melody = melody,
             chord = chord,
             beat = beat,
-            useRelativeIonianContext = useRelativeIonianContext
-        ) * 1.25f
+            useRelativeIonianContext = useRelativeIonianContext,
+            halfAngleDeg = halfAngleDeg
+        )
 
-        // Melodic leap tilts crystal briefly in direction of interval
+        // Melodic tension & leaps tilt the crystal cleanly along the symmetry ladder
         val cutTiltDeg = when {
-            degNum == 1 && !isChrom && abs(melody.intervalFromPrevSemitones) <= 2 -> 0f
-            else -> (abs(leapFactor) * 14f * (0.4f + 0.6f * melEnv) + if (!isChordTone) 6f else 0f)
-                .coerceIn(0f, 22f)
+            halfAngleDeg <= 0.5f -> 0f
+            isChrom || isLocrianTritone -> (16f + abs(leapFactor) * 6f).coerceIn(16f, 22f)
+            halfAngleDeg >= 19f -> (10f + abs(leapFactor) * 4f).coerceIn(10f, 15f)
+            halfAngleDeg <= 5f -> (abs(leapFactor) * 5f * (0.4f + 0.6f * melEnv)).coerceIn(0f, 5.5f)
+            else -> (abs(leapFactor) * 6f * (0.4f + 0.6f * melEnv)).coerceIn(0f, 6.5f)
         }
         val cutAzimuthRad = if (melody.intervalFromPrevSemitones >= 0) {
             (40f + degNum * 25f) * DEG_TO_RAD
@@ -1276,6 +1320,36 @@ internal object ConoscopicHarmonicMapper {
         }
     }
 
+    private fun isPowerDyadChord(
+        chord: JsonObject,
+        hasTritone: Boolean,
+        chromaticToneCount: Int,
+        borrowedContribution: Float
+    ): Boolean {
+        val type = (chord["type"] as? JsonPrimitive)?.intOrNull ?: 5
+        val applied = (chord["applied"] as? JsonPrimitive)?.intOrNull ?: 0
+        val omitsThird = (chord["omits"] as? JsonArray)?.any {
+            (it as? JsonPrimitive)?.intOrNull == 3
+        } == true
+        return omitsThird &&
+            type <= 5 &&
+            !hasTritone &&
+            chromaticToneCount == 0 &&
+            applied == 0 &&
+            borrowedContribution == 0f
+    }
+
+    private fun isPhrygianNeapolitan(
+        keyScale: String,
+        rootDegree: Int,
+        chordQuality: String?,
+        isMajorLocked: Boolean
+    ): Boolean {
+        if (isMajorLocked || rootDegree != 2 || chordQuality != "major") return false
+        val canonical = canonicalScaleName(keyScale)
+        return canonical == "phrygian" || canonical == "phrygianDominant"
+    }
+
     internal fun computeOpticHalfAngleDeg(
         chord: JsonObject,
         keyScale: String,
@@ -1285,49 +1359,106 @@ internal object ConoscopicHarmonicMapper {
         hasModalCharacteristicTone: Boolean = false,
         hasTritone: Boolean = false,
         chromaticToneCount: Int = 0,
-        isMajorLocked: Boolean = false
+        isMajorLocked: Boolean = false,
+        chordQuality: String? = null,
+        inversion: Int = ((chord["inversion"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 3),
+        opticSign: Float = computeOpticSign(chordQuality, keyScale)
     ): Float {
+        val type = (chord["type"] as? JsonPrimitive)?.intOrNull ?: 5
         val applied = (chord["applied"] as? JsonPrimitive)?.intOrNull ?: 0
         val borrowedEl = chord["borrowed"]
+        val addsCount = (chord["adds"] as? JsonArray)?.size ?: 0
+        val altersCount = (chord["alterations"] as? JsonArray)?.size ?: 0
+        val susCount = (chord["suspensions"] as? JsonArray)?.size ?: 0
         val substitutions = chord["substitutions"] as? JsonArray
         val hasTriSub = substitutions?.any { (it as? JsonPrimitive)?.contentOrNull == "tri" } == true
         val borrowedContribution = if (isMajorLocked) 0f else borrowedHalfAngleDeg(borrowedEl, keyScale)
 
+        val isDiminished = chordQuality == "diminished"
+        val isAugmented = chordQuality == "augmented"
+        val isPowerDyad = isPowerDyadChord(chord, hasTritone, chromaticToneCount, borrowedContribution)
+        val isCleanTonicRoot = rootDegree == 1 &&
+            !hasTritone &&
+            !isDiminished &&
+            !isAugmented &&
+            applied == 0 &&
+            borrowedContribution == 0f &&
+            chromaticToneCount == 0 &&
+            altersCount == 0 &&
+            !hasTriSub
+        val isTonicMediantProlongation = (rootDegree == 3 || rootDegree == 6) &&
+            !hasTritone &&
+            !isDiminished &&
+            !isAugmented &&
+            applied == 0 &&
+            borrowedContribution == 0f &&
+            chromaticToneCount == 0 &&
+            altersCount == 0 &&
+            !hasTriSub &&
+            inversion == 0
+
         var halfAngle = when {
-            rootDegree == 1 && !hasTritone && !hasSubdominantFour && chromaticToneCount == 0 &&
-                applied == 0 && borrowedContribution == 0f -> 0f
+            // 1. Extreme asymmetry: Locrian i°, dim7/half-dim7, augmented (e.g. Harmonic Minor III+)
+            isDiminished && rootDegree == 1 -> 28f
+            isDiminished && type >= 7 -> 27.5f
+            isAugmented -> 27f
+
+            // 2. Clean tonic root (I / i): Isometric power dyad, cadential I64 dominant,
+            //    chiral Trigonal color (Isus, Imaj7, Iadd9), Calcite minor i7/i9, or pure uniaxial I/i
+            isCleanTonicRoot -> when {
+                isPowerDyad -> 0f
+                inversion == 2 -> 20.5f // Cadential 6/4 functions as dominant
+                susCount > 0 -> 2.5f // Isus2 / Isus4 -> Trigonal chiral Airy spiral
+                opticSign < 0f && (type >= 7 || addsCount > 0) && !hasLeadingTone && !hasSubdominantFour -> 0f // Minor i7/i9 -> Hexagonal Calcite 3̄m
+                type >= 7 || addsCount > 0 || hasSubdominantFour -> 2.5f // Imaj7 / Iadd9 -> Trigonal chiral
+                else -> 0f // Pure I (Tetragonal) or i (Hexagonal)
+            }
+
+            // 3. Tonic-function mediants (iii, vi in Major; III, VI in Minor/modes) -> Chiral Trigonal Quartz
+            isTonicMediantProlongation -> 3.2f
+
+            // 4. Tritone chords (V7, vii°, iiø) -> Dominant Monoclinic (or Triclinic with alterations/inversions)
             hasTritone -> 24f
+
+            // 5. Dominant & Phrygian Neapolitan pull -> Monoclinic
             hasLeadingTone && (rootDegree == 5 || rootDegree == 7) -> 21f
-            hasSubdominantFour && (rootDegree == 2 || rootDegree == 4) -> 16f
-            hasModalCharacteristicTone && (rootDegree == 2 || rootDegree == 4 || rootDegree == 5 || rootDegree == 7) -> 15f
-            rootDegree == 3 || rootDegree == 6 -> 10f
-            hasSubdominantFour -> 13f
-            hasLeadingTone -> 14f
-            hasModalCharacteristicTone -> 11f
-            else -> 6f
+            isPhrygianNeapolitan(keyScale, rootDegree, chordQuality, isMajorLocked) -> 20.5f
+
+            // 6. Subdominant / Predominant & modal plagal departure -> Upright Orthorhombic
+            hasSubdominantFour && (rootDegree == 2 || rootDegree == 4) -> 15f
+            hasModalCharacteristicTone && (rootDegree == 2 || rootDegree == 4 || rootDegree == 5 || rootDegree == 7) -> 16f
+            rootDegree == 3 || rootDegree == 6 -> 10f // Inverted mediant/submediant -> Monoclinic via cutTilt
+            hasSubdominantFour -> 13.5f
+            hasLeadingTone -> 14.5f
+            hasModalCharacteristicTone -> 13f
+            else -> 14f // Diatonic bVII / natural minor v -> Orthorhombic
         }
 
         if (applied != 0) {
             val appliedBoost = when (applied) {
-                5 -> 16f
-                7 -> 19f
-                4 -> 14f
-                2 -> 17f
-                else -> 15f
+                7 -> 27f // Secondary diminished -> Triclinic
+                5 -> 21f
+                2 -> 21f
+                4 -> 18f
+                else -> 19f
             }
-            halfAngle = maxOf(halfAngle + appliedBoost * 0.45f, appliedBoost + 6f)
+            halfAngle = maxOf(halfAngle + 4f, appliedBoost)
         }
 
         if (borrowedContribution > 0f) {
-            halfAngle = maxOf(halfAngle + borrowedContribution * 0.50f, borrowedContribution + 4f)
+            halfAngle = maxOf(halfAngle + borrowedContribution * 0.30f, borrowedContribution + 5f)
         }
 
         if (chromaticToneCount > 0) {
-            halfAngle += chromaticToneCount * 3.5f
+            halfAngle += chromaticToneCount * 3.0f
+        }
+
+        if (altersCount > 0) {
+            halfAngle = maxOf(halfAngle + altersCount * 4.0f, 27.5f)
         }
 
         if (hasTriSub) {
-            halfAngle = maxOf(halfAngle + 9f, 28f)
+            halfAngle = maxOf(halfAngle + 8f, 28.5f)
         }
 
         return halfAngle.coerceIn(0f, 33f)
@@ -1341,12 +1472,49 @@ internal object ConoscopicHarmonicMapper {
         val mode = (borrowedEl as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         if (mode.isEmpty() || mode.equals(keyScale, ignoreCase = true)) return 0f
         return when (mode) {
-            "minor", "major" -> 15f
+            "minor", "major" -> 16f
             "mixolydian", "dorian" -> 17f
             "lydian", "harmonicMinor" -> 20f
             "phrygian", "phrygianDominant" -> 23f
             "locrian" -> 26f
             else -> 18f
+        }
+    }
+
+    private fun computeHarmonicLeanDeg(
+        chord: JsonObject,
+        keyScale: String,
+        rootDegree: Int,
+        hasLeadingTone: Boolean,
+        hasTritone: Boolean,
+        chromaticToneCount: Int,
+        chordQuality: String?,
+        isMajorLocked: Boolean
+    ): Float {
+        val type = (chord["type"] as? JsonPrimitive)?.intOrNull ?: 5
+        val applied = (chord["applied"] as? JsonPrimitive)?.intOrNull ?: 0
+        val altersCount = (chord["alterations"] as? JsonArray)?.size ?: 0
+        val substitutions = chord["substitutions"] as? JsonArray
+        val hasTriSub = substitutions?.any { (it as? JsonPrimitive)?.contentOrNull == "tri" } == true
+        val borrowedContribution = if (isMajorLocked) 0f else borrowedHalfAngleDeg(chord["borrowed"], keyScale)
+        val isDiminished = chordQuality == "diminished"
+        val isAugmented = chordQuality == "augmented"
+
+        return when {
+            (isDiminished && (rootDegree == 1 || type >= 7)) ||
+                isAugmented ||
+                altersCount > 0 ||
+                hasTriSub ||
+                applied == 7 -> 16f
+
+            hasTritone ||
+                (hasLeadingTone && (rootDegree == 5 || rootDegree == 7)) ||
+                isPhrygianNeapolitan(keyScale, rootDegree, chordQuality, isMajorLocked) ||
+                applied != 0 ||
+                borrowedContribution > 0f ||
+                chromaticToneCount >= 2 -> 8f
+
+            else -> 0f
         }
     }
 
@@ -1383,27 +1551,77 @@ internal object ConoscopicHarmonicMapper {
 
     private fun computeChordOpticalActivityRad(
         chord: JsonObject,
+        keyScale: String = "major",
+        rootDegree: Int = 1,
         hasTritone: Boolean,
         hasLeadingTone: Boolean,
         hasModalCharacteristicTone: Boolean,
         chromaticToneCount: Int,
         signedFifths: Int,
-        modalBrightness: Float
+        modalBrightness: Float,
+        chordQuality: String? = null,
+        opticSign: Float = computeOpticSign(chordQuality, keyScale),
+        inversion: Int = 0,
+        isMajorLocked: Boolean = false
     ): Float {
+        val type = (chord["type"] as? JsonPrimitive)?.intOrNull ?: 5
         val applied = (chord["applied"] as? JsonPrimitive)?.intOrNull ?: 0
+        val addsCount = (chord["adds"] as? JsonArray)?.size ?: 0
         val altersCount = (chord["alterations"] as? JsonArray)?.size ?: 0
-        val susCount = (chord["suspensions"] as? JsonArray)?.size ?: 0
+        val susArray = chord["suspensions"] as? JsonArray
+        val susCount = susArray?.size ?: 0
+        val hasSus4 = susArray?.any { (it as? JsonPrimitive)?.intOrNull == 4 } == true
+        val borrowedContribution = if (isMajorLocked) 0f else borrowedHalfAngleDeg(chord["borrowed"], keyScale)
+        val isDiminished = chordQuality == "diminished"
+        val isAugmented = chordQuality == "augmented"
+        val isPowerDyad = isPowerDyadChord(chord, hasTritone, chromaticToneCount, borrowedContribution)
+
+        // Clean tonic root (I / i): achiral on pure triads, power dyads, and Calcite i7/i9;
+        // chiral Airy spiral on tonic color (Isus2/4, Imaj7, Iadd9)
+        val isCleanTonicRoot = rootDegree == 1 &&
+            !hasTritone &&
+            !isDiminished &&
+            !isAugmented &&
+            applied == 0 &&
+            borrowedContribution == 0f &&
+            chromaticToneCount == 0 &&
+            altersCount == 0
+        if (isCleanTonicRoot) {
+            if (isPowerDyad) return 0f
+            if (inversion == 2) return 0.22f // Cadential 6/4
+            if (susCount > 0) return if (hasSus4) -0.34f else 0.34f
+            if (opticSign < 0f && (type >= 7 || addsCount > 0) && !hasLeadingTone) return 0f // Calcite 3̄m
+            if (type >= 7 || addsCount > 0) return 0.32f // Imaj7 / Iadd9 -> Right Quartz (32 R)
+            return 0f // Pure I / i -> Tetragonal / Hexagonal
+        }
+
+        // Diatonic tonic-prolongation mediants -> Right Quartz (iii / III) vs Left Quartz (vi / VI)
+        if ((rootDegree == 3 || rootDegree == 6) &&
+            !hasTritone &&
+            !isDiminished &&
+            !isAugmented &&
+            applied == 0 &&
+            borrowedContribution == 0f &&
+            chromaticToneCount == 0 &&
+            altersCount == 0 &&
+            inversion == 0
+        ) {
+            return if (rootDegree == 3) 0.36f else -0.36f
+        }
 
         var magnitude = 0f
         if (hasTritone) magnitude += 0.34f
-        if (hasLeadingTone && !hasTritone) magnitude += 0.16f
+        if (isAugmented) magnitude += 0.44f
+        if (hasLeadingTone && !hasTritone) magnitude += 0.18f
         if (hasModalCharacteristicTone && !hasTritone) magnitude += 0.12f
         if (applied != 0) magnitude += 0.26f
+        if (borrowedContribution > 0f && !hasTritone) magnitude += 0.18f
         magnitude += chromaticToneCount * 0.20f
         magnitude += altersCount * 0.18f + susCount * 0.16f
         if (magnitude < 0.01f) return 0f
 
         val chirality = when {
+            isPhrygianNeapolitan(keyScale, rootDegree, chordQuality, isMajorLocked) -> -1f
             signedFifths > 0 -> 1f
             signedFifths < 0 -> -1f
             else -> if (modalBrightness >= 0f) 1f else -1f
@@ -1415,34 +1633,60 @@ internal object ConoscopicHarmonicMapper {
         melody: ConoscopicMelodySnapshot,
         chord: ConoscopicChordSnapshot?,
         beat: Double,
-        useRelativeIonianContext: Boolean = false
+        useRelativeIonianContext: Boolean = false,
+        halfAngleDeg: Float? = null
     ): Float {
         val melDuration = (melody.endBeat - melody.startBeat).coerceAtLeast(0.18)
         val progress = ((beat - melody.startBeat) / melDuration).toFloat().coerceIn(0f, 1f)
-        val env = 0.45f + 0.55f * exp(-3.2f * progress)
+        val env = 0.55f + 0.45f * exp(-3.0f * progress)
 
         val melPc = Math.floorMod(melody.midiNote, 12)
         val isChordTone = chord?.chordPitchClasses?.any { it == melPc } ?: false
         val leapMag = abs(melody.intervalFromPrevSemitones).coerceAtMost(12) / 12f
         val isChrom = if (useRelativeIonianContext) melody.isChromaticInMajor else melody.isChromatic
         val degNum = if (useRelativeIonianContext) melody.majorScaleDegreeNum else melody.scaleDegreeNum
+        val modalAlt = if (useRelativeIonianContext) melody.modalAlterationInMajor else melody.modalAlterationInKey
         val isChar = if (useRelativeIonianContext) {
             melody.semitonesFromMajor == 11 || melody.semitonesFromMajor == 5
         } else {
             melody.isModalCharacteristic
         }
 
-        var mag = leapMag * 0.32f
+        // Pure uniaxial melody pillars (1̂ / 5̂ stepwise) stay achiral (zero flicker)
+        if (halfAngleDeg != null && halfAngleDeg <= 0.5f && !isChrom) {
+            return 0f
+        }
+
+        // Trigonal chiral triad/mediant melodies (3̂, 6̂, or expressive triad leaps) carry crisp R/L Airy spirals
+        if (halfAngleDeg != null && halfAngleDeg in 1.0f..6.0f && !isChrom) {
+            val chirality = when {
+                melody.intervalFromPrevSemitones > 0 -> 1f
+                melody.intervalFromPrevSemitones < 0 -> -1f
+                modalAlt < 0 -> -1f
+                degNum == 6 -> -1f
+                else -> 1f
+            }
+            return (chirality * (0.34f + leapMag * 0.14f) * env).coerceIn(-0.60f, 0.60f)
+        }
+
+        // Keep upright Orthorhombic diatonic degrees (4̂, 2̂, extensions) gentle so they don't trip Monoclinic
+        if (halfAngleDeg != null && halfAngleDeg in 10.0f..18.0f && !isChrom && isChordTone) {
+            val chirality = if (melody.intervalFromPrevSemitones >= 0) 1f else -1f
+            return (chirality * (0.08f + leapMag * 0.08f) * env).coerceIn(-0.20f, 0.20f)
+        }
+
+        var mag = leapMag * 0.34f
         if (!isChordTone) mag += 0.36f
-        if (isChrom) mag += 0.30f
-        if (degNum == 7 || isChar) mag += 0.16f
+        if (isChrom) mag += 0.38f
+        if (degNum == 7 || isChar) mag += 0.18f
 
         val chirality = when {
             melody.intervalFromPrevSemitones > 0 -> 1f
             melody.intervalFromPrevSemitones < 0 -> -1f
+            modalAlt < 0 -> -1f
             else -> if (degNum >= 5) 1f else -1f
         }
-        return (chirality * mag * env).coerceIn(-0.85f, 0.85f)
+        return (chirality * mag * env).coerceIn(-0.95f, 0.95f)
     }
 
     private fun containsTritone(pitchClasses: IntArray): Boolean {
@@ -1466,8 +1710,17 @@ internal object ConoscopicHarmonicMapper {
     internal fun computeBirefringence(
         chord: JsonObject,
         hasTritone: Boolean = false,
-        chromaticToneCount: Int = 0
+        chromaticToneCount: Int = 0,
+        rootDegree: Int = 1,
+        keyScale: String = "major",
+        isMajorLocked: Boolean = false,
+        modalBrightness: Float = 0f
     ): Float {
+        val borrowedContribution = if (isMajorLocked) 0f else borrowedHalfAngleDeg(chord["borrowed"], keyScale)
+        if (rootDegree == 1 && isPowerDyadChord(chord, hasTritone, chromaticToneCount, borrowedContribution)) {
+            return 0.013f // Open tonic 5th (I5 / i5) -> Isometric isotropic equilibrium
+        }
+
         val type = (chord["type"] as? JsonPrimitive)?.intOrNull ?: 5
         var dn = when {
             type >= 13 -> 0.064f
@@ -1491,22 +1744,39 @@ internal object ConoscopicHarmonicMapper {
         dn += chromaticToneCount * 0.004f
         dn -= omitsCount * 0.003f
 
-        return dn.coerceIn(0.016f, 0.086f)
+        // Subtle modal optical-density nuance across parallel modes (Lydian/HarmonicMinor richer; Mixolydian softer)
+        val canonical = canonicalScaleName(keyScale)
+        val modalDelta = when (canonical) {
+            "lydian", "harmonicMinor" -> 0.002f
+            "mixolydian" -> -0.002f
+            else -> modalBrightness * 0.001f
+        }
+        dn += modalDelta
+
+        return dn.coerceIn(0.012f, 0.086f)
     }
 
     internal fun computeCutTiltDeg(
         inversion: Int,
         hasPedal: Boolean,
-        chromaticToneCount: Int = 0
+        chromaticToneCount: Int = 0,
+        harmonicLeanDeg: Float = 0f
     ): Float {
-        val invTilt = when (inversion.coerceIn(0, 3)) {
+        val inv = inversion.coerceIn(0, 3)
+        val invTilt = when (inv) {
             0 -> 0f
-            1 -> 12f
-            2 -> 20f
-            else -> 25f
+            1 -> 10f
+            2 -> 17f
+            else -> 23f
         }
-        val extra = (if (hasPedal) 6f else 0f) + if (inversion == 0 && chromaticToneCount >= 2) 5f else 0f
-        return (invTilt + extra).coerceIn(0f, 27f)
+        val leanContrib = if (inv == 0) {
+            harmonicLeanDeg.coerceIn(0f, 18f)
+        } else {
+            (harmonicLeanDeg * 0.25f).coerceIn(0f, 4f)
+        }
+        val extra = (if (hasPedal) 4f else 0f) +
+            if (inv == 0 && chromaticToneCount >= 2 && harmonicLeanDeg < 6f) 5f else 0f
+        return (invTilt + leanContrib + extra).coerceIn(0f, 27f)
     }
 
     private fun computeCutAzimuthRad(

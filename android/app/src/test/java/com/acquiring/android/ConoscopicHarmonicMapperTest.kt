@@ -724,16 +724,22 @@ class ConoscopicHarmonicMapperTest {
         assertEquals("minor", amUnlocked.effectiveScale)
         assertEquals("major", amLocked.effectiveScale)
 
-        // Unlocked in A minor: Am (i) is uniaxial home (2V=0, alpha=0); C (III) is biaxial
+        // Unlocked in A minor: Am (i) is achiral uniaxial home (2V=0, alpha=0, rho=0);
+        // C (III) is sharpward chiral tonic prolongation (Right Trigonal Airy spiral)
         assertEquals(0f, amUnlocked.opticAxialAngle2VDeg, 0.01f)
         assertEquals(0f, amUnlocked.stageAngleDeg, 0.01f)
-        assertTrue("III (C) in A minor must be biaxial", cUnlocked.opticAxialAngle2VDeg >= 18f)
+        assertEquals(0f, amUnlocked.opticalActivityDeg, 0.01f)
+        assertTrue("III (C) in A minor must open tight chiral Airy spiral", cUnlocked.opticAxialAngle2VDeg in 4f..10f)
+        assertTrue("III (C) in A minor must ignite positive Right-Quartz optical activity", cUnlocked.opticalActivityDeg >= 15f)
         assertTrue("III (C) in A minor must be rotated away from 0 deg", cUnlocked.stageAngleDeg != 0f)
 
-        // Locked in Major (C major): C (I) snaps to uniaxial home (2V=0, alpha=0); Am (vi) opens biaxial
+        // Locked in Major (C major): C (I) snaps to achiral uniaxial home (2V=0, alpha=0, rho=0);
+        // Am (vi) shifts into flatward chiral tonic prolongation (Left Trigonal Airy spiral)
         assertEquals(0f, cLocked.opticAxialAngle2VDeg, 0.01f)
         assertEquals(0f, cLocked.stageAngleDeg, 0.01f)
-        assertTrue("Am (vi) when locked in C major must open biaxial melatopes", amLocked.opticAxialAngle2VDeg >= 18f)
+        assertEquals(0f, cLocked.opticalActivityDeg, 0.01f)
+        assertTrue("Am (vi) when locked in C major must open tight chiral Airy spiral", amLocked.opticAxialAngle2VDeg in 4f..10f)
+        assertTrue("Am (vi) when locked in C major must ignite negative Left-Quartz optical activity", amLocked.opticalActivityDeg <= -15f)
         assertTrue("Am (vi) when locked in C major must rotate away from 0 deg", amLocked.stageAngleDeg != 0f)
 
         // Degree badges re-anchor cleanly (A: 1̂ -> 6̂; C: ♭3̂ -> 1̂)
