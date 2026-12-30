@@ -374,6 +374,9 @@ internal fun PlaybackTab(
     var conoscopicIncludeMelody by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(true)
     }
+    var conoscopicMusicSourceName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(ConoscopicMusicSource.BOTH.name)
+    }
     var conoscopicSplitChordAndMelody by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(true)
     }
@@ -406,6 +409,7 @@ internal fun PlaybackTab(
         conoscopicColorSchemeName,
         conoscopicCompensatorName,
         conoscopicParallelPolars,
+        conoscopicMusicSourceName,
         conoscopicIncludeMelody,
         conoscopicSplitChordAndMelody,
         conoscopicShowCrosshairs,
@@ -425,6 +429,8 @@ internal fun PlaybackTab(
             compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
                 ?: ConoscopicCompensator.TENTH_WAVE,
             parallelPolars = conoscopicParallelPolars,
+            musicSource = ConoscopicMusicSource.entries.firstOrNull { it.name == conoscopicMusicSourceName }
+                ?: ConoscopicMusicSource.BOTH,
             includeMelody = conoscopicIncludeMelody,
             splitChordAndMelody = conoscopicSplitChordAndMelody,
             showCrosshairs = conoscopicShowCrosshairs,
@@ -449,7 +455,7 @@ internal fun PlaybackTab(
     val conoscopicSmoother = remember { ConoscopicStateSmoother() }
     val conoscopicChordSmoother = remember { ConoscopicStateSmoother() }
     val conoscopicMelodySmoother = remember { ConoscopicStateSmoother() }
-    LaunchedEffect(sessionKey, isConoscopicPage, conoscopicSplitChordAndMelody) {
+    LaunchedEffect(sessionKey, isConoscopicPage, conoscopicSplitChordAndMelody, conoscopicMusicSourceName) {
         if (isConoscopicPage) {
             conoscopicSmoother.reset()
             conoscopicChordSmoother.reset()
@@ -500,8 +506,8 @@ internal fun PlaybackTab(
         }
         val sectionData = conoscopicSectionData ?: return@LaunchedEffect
         snapshotFlow { trackedBeat.value.coerceIn(1.0, endBeat) }.collectLatest { pausedBeat ->
-            if (conoscopicPreferences.splitChordAndMelody) {
-                val chordTarget = ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+            val chordTarget = if (conoscopicPreferences.needsChordEvaluator) {
+                ConoscopicHarmonicMapper.targetChordFrameAtBeat(
                     sectionData = sectionData,
                     beat = pausedBeat,
                     globalTranspose = globalTranspose,
@@ -512,27 +518,24 @@ internal fun PlaybackTab(
                     isPlaying = false,
                     arpeggiateCycles = arpeggiateCycles
                 ).opticalState
-                val melodyTarget = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
-                    sectionData = sectionData,
-                    beat = pausedBeat,
-                    globalTranspose = globalTranspose,
-                    useRelativeIonianContext = useRelativeIonianContext,
-                    preferences = conoscopicPreferences,
-                    isPlaying = false,
-                    arpeggiateCycles = arpeggiateCycles
-                ).opticalState
-                var frames = 0
-                while (isActive && frames < 60) {
-                    withFrameNanos { frameClock.value = it }
-                    frames++
-                    if (!conoscopicChordSmoother.isSettling(chordTarget) &&
-                        !conoscopicMelodySmoother.isSettling(melodyTarget)
-                    ) {
-                        break
-                    }
-                }
             } else {
-                val target = ConoscopicHarmonicMapper.targetFrameAtBeat(
+                null
+            }
+            val melodyTarget = if (conoscopicPreferences.needsMelodyEvaluator) {
+                ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                    sectionData = sectionData,
+                    beat = pausedBeat,
+                    globalTranspose = globalTranspose,
+                    useRelativeIonianContext = useRelativeIonianContext,
+                    preferences = conoscopicPreferences,
+                    isPlaying = false,
+                    arpeggiateCycles = arpeggiateCycles
+                ).opticalState
+            } else {
+                null
+            }
+            val combinedTarget = if (conoscopicPreferences.needsCombinedEvaluator) {
+                ConoscopicHarmonicMapper.targetFrameAtBeat(
                     sectionData = sectionData,
                     beat = pausedBeat,
                     globalTranspose = globalTranspose,
@@ -543,12 +546,18 @@ internal fun PlaybackTab(
                     isPlaying = false,
                     arpeggiateCycles = arpeggiateCycles
                 ).opticalState
-                var frames = 0
-                while (isActive && frames < 60) {
-                    withFrameNanos { frameClock.value = it }
-                    frames++
-                    if (!conoscopicSmoother.isSettling(target)) break
-                }
+            } else {
+                null
+            }
+            var frames = 0
+            while (isActive && frames < 60) {
+                withFrameNanos { frameClock.value = it }
+                frames++
+                val settling =
+                    (chordTarget != null && conoscopicChordSmoother.isSettling(chordTarget)) ||
+                        (melodyTarget != null && conoscopicMelodySmoother.isSettling(melodyTarget)) ||
+                        (combinedTarget != null && conoscopicSmoother.isSettling(combinedTarget))
+                if (!settling) break
             }
         }
     }
@@ -1410,10 +1419,11 @@ internal fun PlaybackTab(
             val singleHudFrameState = remember(endBeat) {
                 derivedStateOf {
                     val prefs = latestConoscopicPrefsState.value
-                    val needsSingle = prefs.stageMode == ConoscopicStageMode.BOTH || !prefs.splitChordAndMelody
                     val needsSpecimen = prefs.stageMode != ConoscopicStageMode.OPTICS &&
                         prefs.crystalStyle == CrystalVisualStyle.SPECIMEN
-                    if (!needsSingle || (!prefs.showHud && !needsSpecimen)) return@derivedStateOf null
+                    if (!prefs.needsCombinedEvaluator || (!prefs.showHud && !needsSpecimen)) {
+                        return@derivedStateOf null
+                    }
                     val beat = if (latestIsScrubbingState.value) {
                         latestScrubBeatState.value.coerceIn(1.0, endBeat)
                     } else {
@@ -1436,10 +1446,11 @@ internal fun PlaybackTab(
             val chordHudKeyState = remember(endBeat) {
                 derivedStateOf {
                     val prefs = latestConoscopicPrefsState.value
-                    val needsSplit = prefs.stageMode != ConoscopicStageMode.BOTH && prefs.splitChordAndMelody
-                    val needsSpecimen = prefs.stageMode == ConoscopicStageMode.CRYSTAL &&
+                    val needsSpecimen = prefs.stageMode != ConoscopicStageMode.OPTICS &&
                         prefs.crystalStyle == CrystalVisualStyle.SPECIMEN
-                    if (!needsSplit || (!prefs.showHud && !needsSpecimen)) return@derivedStateOf null
+                    if (!prefs.needsChordEvaluator || (!prefs.showHud && !needsSpecimen)) {
+                        return@derivedStateOf null
+                    }
                     val beat = if (latestIsScrubbingState.value) {
                         latestScrubBeatState.value.coerceIn(1.0, endBeat)
                     } else {
@@ -1495,10 +1506,11 @@ internal fun PlaybackTab(
             val melodyHudFrameState = remember(endBeat) {
                 derivedStateOf {
                     val prefs = latestConoscopicPrefsState.value
-                    val needsSplit = prefs.stageMode != ConoscopicStageMode.BOTH && prefs.splitChordAndMelody
-                    val needsSpecimen = prefs.stageMode == ConoscopicStageMode.CRYSTAL &&
+                    val needsSpecimen = prefs.stageMode != ConoscopicStageMode.OPTICS &&
                         prefs.crystalStyle == CrystalVisualStyle.SPECIMEN
-                    if (!needsSplit || (!prefs.showHud && !needsSpecimen)) return@derivedStateOf null
+                    if (!prefs.needsMelodyEvaluator || (!prefs.showHud && !needsSpecimen)) {
+                        return@derivedStateOf null
+                    }
                     val beat = if (latestIsScrubbingState.value) {
                         latestScrubBeatState.value.coerceIn(1.0, endBeat)
                     } else {
@@ -1629,6 +1641,7 @@ internal fun PlaybackTab(
                     conoscopicColorSchemeName = next.colorScheme.name
                     conoscopicCompensatorName = next.compensator.name
                     conoscopicParallelPolars = next.parallelPolars
+                    conoscopicMusicSourceName = next.musicSource.name
                     conoscopicIncludeMelody = next.includeMelody
                     conoscopicSplitChordAndMelody = next.splitChordAndMelody
                     conoscopicShowCrosshairs = next.showCrosshairs

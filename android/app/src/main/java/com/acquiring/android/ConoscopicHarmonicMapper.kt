@@ -229,12 +229,19 @@ internal class ConoscopicSectionData(
     }
 }
 
+internal enum class ConoscopicMusicSource(val label: String) {
+    BOTH("Both"),
+    MELODY("Melody"),
+    CHORDS("Chords")
+}
+
 @Immutable
 internal data class ConoscopicVisualPreferences(
     val frequencyMode: ConoscopicFrequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
     val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.CONSONANCE,
     val compensator: ConoscopicCompensator = ConoscopicCompensator.TENTH_WAVE,
     val parallelPolars: Boolean = false,
+    val musicSource: ConoscopicMusicSource = ConoscopicMusicSource.BOTH,
     val includeMelody: Boolean = true,
     val splitChordAndMelody: Boolean = true,
     val crispDiscreteBands: Boolean = true,
@@ -246,6 +253,25 @@ internal data class ConoscopicVisualPreferences(
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true
 ) {
+    val effectiveMusicSource: ConoscopicMusicSource
+        get() = if (!includeMelody && musicSource == ConoscopicMusicSource.BOTH) {
+            ConoscopicMusicSource.CHORDS
+        } else {
+            musicSource
+        }
+
+    val isDualEntityLayout: Boolean
+        get() = effectiveMusicSource == ConoscopicMusicSource.BOTH && splitChordAndMelody
+
+    val needsMelodyEvaluator: Boolean
+        get() = effectiveMusicSource == ConoscopicMusicSource.MELODY || isDualEntityLayout
+
+    val needsChordEvaluator: Boolean
+        get() = effectiveMusicSource == ConoscopicMusicSource.CHORDS || isDualEntityLayout
+
+    val needsCombinedEvaluator: Boolean
+        get() = effectiveMusicSource == ConoscopicMusicSource.BOTH && !splitChordAndMelody
+
     val hasAnyCrystalGuide: Boolean
         get() = showCrystalIndicatrix || showCrystalCutPlate || showCrystalOpticAxes
 }

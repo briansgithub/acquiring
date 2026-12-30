@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -171,7 +173,8 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertDoesNotExist()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_ROOT_SCRUB_BAR_TEST_TAG).assertIsDisplayed()
-        compose.onNodeWithText("View: Split").assertIsDisplayed()
+        compose.onNodeWithText("Music: Both").assertIsDisplayed()
+        compose.onNodeWithText("M&C: Separate").assertIsDisplayed()
         compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
 
         // Press-and-hold on Color chip shows option guide + current Consonance selection description
@@ -234,21 +237,28 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithText("Current: Blend (locked by Michel-Lévy)").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).performClick()
 
-        // Toggle Split -> Single -> Split
+        // Toggle M&C: Separate -> Combined -> Separate (independent of Music & Stage)
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithText("View: Single").assertIsDisplayed()
+        compose.onNodeWithText("M&C: Combined").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertDoesNotExist()
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithText("View: Split").assertIsDisplayed()
+        compose.onNodeWithText("M&C: Separate").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).assertIsDisplayed()
 
-        // Turning Melody off while in Split cleanly returns to Single Chords-only aperture
+        // Cycling Music: Both -> Melody -> Chords preserves M&C: Separate independently!
         compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithText("Melody: Off").assertIsDisplayed()
+        compose.onNodeWithText("Music: Melody").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo()
-        compose.onNodeWithText("View: Single").assertIsDisplayed()
+        compose.onNodeWithText("M&C: Separate").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertDoesNotExist()
+
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("Music: Chords").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("M&C: Separate").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
 
         // Tap aperture to hide and restore HUD
@@ -257,7 +267,7 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).performClick()
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
 
-        // Switch Stage: Optics -> Crystal -> Both -> Optics and cycle Look: 3D Gem -> Lattice -> Specimen
+        // Switch Stage: Optics -> Crystal -> Both -> Optics (still in Chords-only single entity!)
         compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Stage: Crystal").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).assertIsDisplayed()
@@ -297,6 +307,14 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).assertIsDisplayed()
 
+        // Switching Music back to Both while Stage: Both & M&C: Separate opens the 2x2 Quad view!
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_TOGGLE_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithText("Music: Both").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG).assertIsDisplayed()
+
         compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Stage: Optics").assertIsDisplayed()
 
@@ -313,6 +331,118 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
         assertEquals(PlaybackUiPage.STANDARD, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun independentStageMusicAndLayoutTogglesEnforceExactSpatialGrid() {
+        val section = sampleSection()
+        val facts = sectionPlaybackFacts(section)
+        val sectionData = ConoscopicHarmonicMapper.buildSectionData(section, facts.melody)
+        var prefs by mutableStateOf(ConoscopicVisualPreferences())
+
+        compose.setContent {
+            MaterialTheme {
+                val frameClock = remember { mutableStateOf(0L) }
+                val trackedBeat = remember { mutableStateOf(5.5) }
+                val hudFrame = remember(prefs) {
+                    ConoscopicHarmonicMapper.targetFrameAtBeat(
+                        sectionData, 5.5, 0, false, false, 0.5f, prefs
+                    )
+                }
+                val chordHud = remember(prefs) {
+                    ConoscopicHarmonicMapper.targetChordFrameAtBeat(
+                        sectionData, 5.5, 0, false, false, 0.5f, prefs
+                    )
+                }
+                val melodyHud = remember(prefs) {
+                    ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                        sectionData, 5.5, 0, false, prefs
+                    )
+                }
+                ConoscopicPlaybackPage(
+                    frameClock = frameClock,
+                    trackedBeat = trackedBeat,
+                    scrubBeat = null,
+                    startBeat = 1.0,
+                    endBeat = facts.endBeat,
+                    evaluateOpticalState = { hudFrame.opticalState },
+                    hudFrame = hudFrame,
+                    evaluateMelodyState = { melodyHud.opticalState },
+                    evaluateChordState = { chordHud.opticalState },
+                    melodyHudFrame = melodyHud,
+                    chordHudFrame = chordHud,
+                    preferences = prefs,
+                    onPreferencesChange = { prefs = it },
+                    onScrub = {},
+                    onScrubFinished = {},
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        val pageBounds = compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).getUnclippedBoundsInRoot()
+        val pageCenterX = (pageBounds.left + pageBounds.right) / 2f
+
+        // 1. Both + Separate + Optics: Melody TOP, Chords BOTTOM
+        run {
+            val mel = compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            val chd = compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            assertTrue("Melody optics must sit above Chords optics ($mel vs $chd)", mel.bottom <= chd.top + 1.dp)
+        }
+
+        // 2. Both + Separate + Crystal: Melody TOP, Chords BOTTOM
+        prefs = prefs.copy(stageMode = ConoscopicStageMode.CRYSTAL)
+        compose.waitForIdle()
+        run {
+            val mel = compose.onNodeWithTag(CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG).getUnclippedBoundsInRoot()
+            val chd = compose.onNodeWithTag(CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG).getUnclippedBoundsInRoot()
+            assertTrue("Melody crystal must sit above Chords crystal ($mel vs $chd)", mel.bottom <= chd.top + 1.dp)
+        }
+
+        // 3. Both + Separate + Both (2x2 Quad): Optics LEFT, Crystal RIGHT; Melody TOP, Chords BOTTOM
+        prefs = prefs.copy(stageMode = ConoscopicStageMode.BOTH)
+        compose.waitForIdle()
+        run {
+            val mOpt = compose.onNodeWithTag(CONOSCOPIC_MELODY_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            val mCry = compose.onNodeWithTag(CONOSCOPIC_MELODY_CRYSTAL_TEST_TAG).getUnclippedBoundsInRoot()
+            val cOpt = compose.onNodeWithTag(CONOSCOPIC_CHORD_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            val cCry = compose.onNodeWithTag(CONOSCOPIC_CHORD_CRYSTAL_TEST_TAG).getUnclippedBoundsInRoot()
+            assertTrue("Melody Optics must be left of Melody Crystal", mOpt.right <= mCry.left + 1.dp)
+            assertTrue("Chords Optics must be left of Chords Crystal", cOpt.right <= cCry.left + 1.dp)
+            assertTrue("Melody Optics must be above Chords Optics", mOpt.bottom <= cOpt.top + 1.dp)
+            assertTrue("Melody Crystal must be above Chords Crystal", mCry.bottom <= cCry.top + 1.dp)
+        }
+
+        // 4. Single musical entities (Melody only, Chords only, Both+Combined) + Both stage -> Optics LEFT, Crystal RIGHT
+        for (singlePref in listOf(
+            prefs.copy(musicSource = ConoscopicMusicSource.MELODY, splitChordAndMelody = true, stageMode = ConoscopicStageMode.BOTH),
+            prefs.copy(musicSource = ConoscopicMusicSource.CHORDS, splitChordAndMelody = true, stageMode = ConoscopicStageMode.BOTH),
+            prefs.copy(musicSource = ConoscopicMusicSource.BOTH, splitChordAndMelody = false, stageMode = ConoscopicStageMode.BOTH)
+        )) {
+            prefs = singlePref
+            compose.waitForIdle()
+            val opt = compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            val cry = compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).getUnclippedBoundsInRoot()
+            assertTrue("Single-entity Optics must be left of Crystal ($singlePref)", opt.right <= cry.left + 1.dp)
+        }
+
+        // 5. Single musical entity + Optics only -> centered horizontally
+        prefs = prefs.copy(musicSource = ConoscopicMusicSource.MELODY, stageMode = ConoscopicStageMode.OPTICS)
+        compose.waitForIdle()
+        run {
+            val opt = compose.onNodeWithTag(CONOSCOPIC_APERTURE_TEST_TAG).getUnclippedBoundsInRoot()
+            val optCenterX = (opt.left + opt.right) / 2f
+            assertTrue("Single-entity Optics must be horizontally centered", kotlin.math.abs((optCenterX - pageCenterX).value) <= 4f)
+        }
+
+        // 6. Single musical entity + Crystal only -> centered horizontally
+        prefs = prefs.copy(musicSource = ConoscopicMusicSource.CHORDS, stageMode = ConoscopicStageMode.CRYSTAL)
+        compose.waitForIdle()
+        run {
+            val cry = compose.onNodeWithTag(CONOSCOPIC_CRYSTAL_STAGE_TEST_TAG).getUnclippedBoundsInRoot()
+            val cryCenterX = (cry.left + cry.right) / 2f
+            assertTrue("Single-entity Crystal must be horizontally centered", kotlin.math.abs((cryCenterX - pageCenterX).value) <= 4f)
+        }
     }
 
     @Test
