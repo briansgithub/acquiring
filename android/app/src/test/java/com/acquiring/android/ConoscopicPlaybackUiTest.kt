@@ -10,10 +10,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -160,7 +162,7 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
 
-        // Switch to Conoscopic Visualizer page (defaults to Split view + Spectrum + Blend + lambda/10)
+        // Switch to Conoscopic Visualizer page (defaults to Split + Consonance + Crisp + Octave + lambda/10)
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
         assertEquals(PlaybackUiPage.CONOSCOPIC, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertIsDisplayed()
@@ -170,18 +172,33 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_ROOT_SCRUB_BAR_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithText("View: Split").assertIsDisplayed()
-        compose.onNodeWithText("Color: Spectrum").assertIsDisplayed()
+        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
+
+        // Press-and-hold on Color chip shows option guide + current Consonance selection description
+        compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performTouchInput { longClick() }
+        compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Color Scheme").assertIsDisplayed()
+        compose.onNodeWithText("Current: Consonance").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).performClick()
+        compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).assertDoesNotExist()
 
         // Shared header controls remain live
         compose.onNodeWithTag("PlaybackKeySignature").assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_LOCK_IN_MAJOR_TEST_TAG).assertIsDisplayed()
 
-        // Cycle optical controls
-        compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performScrollTo().performClick()
+        // Cycle optical controls (starts at Octave)
+        compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("ν: Octave").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("ν: Register").assertIsDisplayed()
 
         compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo()
         compose.onNodeWithText("Plate: λ/10").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performTouchInput { longClick() }
+        compose.onNodeWithText("Compensator Plate").assertIsDisplayed()
+        compose.onNodeWithText("Current: λ/10").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).performClick()
+
         compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
         compose.onNodeWithText("Plate: λ/4").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
@@ -194,25 +211,28 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_POLARS_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Polars: 0°").assertIsDisplayed()
 
-        // Toggle discrete band separation Blend <-> Crisp (defaults to exact Blend)
+        // Toggle discrete band separation Crisp <-> Blend (defaults to Crisp)
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
-        compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
+        compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
 
-        // Switch color schemes via dropdown menu (Consonance & Michel-Levy)
+        // Switch color schemes via dropdown menu (Spectrum & Michel-Levy)
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithTag("ConoscopicColorScheme-CONSONANCE").performClick()
-        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
+        compose.onNodeWithTag("ConoscopicColorScheme-SPECTRUM").performClick()
+        compose.onNodeWithText("Color: Spectrum").assertIsDisplayed()
 
-        // Michel-Levy automatically forces classical additive Blend mode
+        // Michel-Levy automatically forces classical additive Blend mode — and long-press on disabled Bands STILL explains why!
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithTag("ConoscopicColorScheme-MICHEL_LEVY").performClick()
         compose.onNodeWithText("Color: Michel-Lévy").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
         compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performTouchInput { longClick() }
+        compose.onNodeWithText("Current: Blend (locked by Michel-Lévy)").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_OPTION_HINT_TEST_TAG).performClick()
 
         // Toggle Split -> Single -> Split
         compose.onNodeWithTag(CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG).performScrollTo().performClick()
@@ -279,6 +299,15 @@ class ConoscopicPlaybackUiTest {
 
         compose.onNodeWithTag(CONOSCOPIC_STAGE_MODE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Stage: Optics").assertIsDisplayed()
+
+        // Verify every option kind produces non-blank option + current selection descriptions
+        for (opt in ConoscopicOptionKind.entries) {
+            val h = conoscopicOptionHintFor(opt, prefs)
+            assertTrue("Hint title blank for $opt", h.optionTitle.isNotBlank())
+            assertTrue("Hint optionDescription blank for $opt", h.optionDescription.isNotBlank())
+            assertTrue("Hint currentSelectionLabel blank for $opt", h.currentSelectionLabel.isNotBlank())
+            assertTrue("Hint currentSelectionDescription blank for $opt", h.currentSelectionDescription.isNotBlank())
+        }
 
         // Return to Standard page
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()

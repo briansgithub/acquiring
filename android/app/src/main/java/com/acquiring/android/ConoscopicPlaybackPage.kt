@@ -1,9 +1,11 @@
 package com.acquiring.android
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -86,6 +90,197 @@ internal const val CONOSCOPIC_FREQ_MODE_TEST_TAG = "ConoscopicFrequencyMode"
 internal const val CONOSCOPIC_COMPENSATOR_TEST_TAG = "ConoscopicCompensator"
 internal const val CONOSCOPIC_POLARS_TEST_TAG = "ConoscopicPolars"
 internal const val CONOSCOPIC_MELODY_TOGGLE_TEST_TAG = "ConoscopicMelodyToggle"
+internal const val CONOSCOPIC_OPTION_HINT_TEST_TAG = "ConoscopicOptionHint"
+
+internal enum class ConoscopicOptionKind {
+    STAGE,
+    CRYSTAL_LOOK,
+    CRYSTAL_GUIDES,
+    LAYOUT_VIEW,
+    COLOR_SCHEME,
+    BAND_SEPARATION,
+    FREQUENCY_MODE,
+    COMPENSATOR_PLATE,
+    POLARS,
+    MELODY_LAYER
+}
+
+@Immutable
+internal data class ConoscopicOptionHint(
+    val optionTitle: String,
+    val optionDescription: String,
+    val currentSelectionLabel: String,
+    val currentSelectionDescription: String
+)
+
+internal fun conoscopicOptionHintFor(
+    option: ConoscopicOptionKind,
+    preferences: ConoscopicVisualPreferences
+): ConoscopicOptionHint = when (option) {
+    ConoscopicOptionKind.STAGE -> ConoscopicOptionHint(
+        optionTitle = "Stage",
+        optionDescription = "Switches the visualizer between the 2D polarized-light interference figure, the 3D crystal structure driving it, or both live together.",
+        currentSelectionLabel = preferences.stageMode.label,
+        currentSelectionDescription = when (preferences.stageMode) {
+            ConoscopicStageMode.OPTICS ->
+                "Shows the live conoscopic interference figure formed as polarized light passes through the harmonic crystal."
+            ConoscopicStageMode.CRYSTAL ->
+                "Shows the 3D crystal symmetry, habit, and matched mineral specimen defined by the sounding harmony."
+            ConoscopicStageMode.BOTH ->
+                "Pairs the 2D interference figure directly with its matching 3D crystal in lockstep."
+        }
+    )
+
+    ConoscopicOptionKind.CRYSTAL_LOOK -> ConoscopicOptionHint(
+        optionTitle = "Crystal Look",
+        optionDescription = "Chooses how the 3D crystal stage is rendered — faceted raytraced gem, translucent unit-cell lattice, or studio mineral specimen.",
+        currentSelectionLabel = preferences.crystalStyle.label,
+        currentSelectionDescription = when (preferences.crystalStyle) {
+            CrystalVisualStyle.GEM_3D ->
+                "Raytraced convex crystal facets with Fresnel reflections, internal refraction, and chord pleochroism."
+            CrystalVisualStyle.LATTICE ->
+                "Translucent crystal revealing the 3D Bravais unit cell (a, b, c axes), atomic nodes, and twin 2V optic axes."
+            CrystalVisualStyle.SPECIMEN ->
+                "Studio macro photograph of a real-world mineral matched to the chord's crystal system and optic sign (+/−)."
+        }
+    )
+
+    ConoscopicOptionKind.CRYSTAL_GUIDES -> {
+        val parts = buildList {
+            if (preferences.showCrystalIndicatrix) {
+                add("Optical Indicatrix: cyan/violet loops showing the refractive-index shape — stretched egg for Major (+), flattened lens for Minor (−).")
+            }
+            if (preferences.showCrystalCutPlate) {
+                add("Cut Plate: octagonal wafer tilted by chord inversion and thickened one layer per active note.")
+            }
+            if (preferences.showCrystalOpticAxes) {
+                add("Optic Axes (2V): dashed gold eye axes (OA₁, OA₂) whose separation matches the dark eyes in the 2D figure.")
+            }
+        }
+        val activeLabel = when {
+            parts.isEmpty() -> "Off"
+            parts.size == 3 -> "All Guides On"
+            else -> buildList {
+                if (preferences.showCrystalIndicatrix) add("Indicatrix")
+                if (preferences.showCrystalCutPlate) add("Cut Plate")
+                if (preferences.showCrystalOpticAxes) add("Optic Axes")
+            }.joinToString(" + ")
+        }
+        ConoscopicOptionHint(
+            optionTitle = "3D Gem Guides",
+            optionDescription = "Toggles internal optical geometry diagrams inside the 3D Gem. Enabling any guide makes the gem slightly translucent so the lines read clearly.",
+            currentSelectionLabel = activeLabel,
+            currentSelectionDescription = if (parts.isEmpty()) {
+                "Pure solid faceted 3D gem with no internal lines or circles."
+            } else {
+                parts.joinToString("\n")
+            }
+        )
+    }
+
+    ConoscopicOptionKind.LAYOUT_VIEW -> ConoscopicOptionHint(
+        optionTitle = "View Layout",
+        optionDescription = "Splits melody and chord harmony into two independent panels, or combines both onto one larger stage.",
+        currentSelectionLabel = if (preferences.splitChordAndMelody) "Split" else "Single",
+        currentSelectionDescription = if (preferences.splitChordAndMelody) {
+            "Separate Melody and Chords stages so single-note melodic motion and chordal harmonic tension stay visually distinct."
+        } else {
+            "One unified stage combining the active chord (and melody, if enabled) into a single interference figure or crystal."
+        }
+    )
+
+    ConoscopicOptionKind.COLOR_SCHEME -> ConoscopicOptionHint(
+        optionTitle = "Color Scheme",
+        optionDescription = "Controls how sounding musical pitches and harmonic intervals are mapped to light colors across interference rings and gem facets.",
+        currentSelectionLabel = preferences.colorScheme.label,
+        currentSelectionDescription = when (preferences.colorScheme) {
+            ConoscopicColorScheme.CONSONANCE ->
+                "Maps pairwise Just-Intonation consonance (LCM) onto a thermal ramp — warm ember and gold for pure consonances (1:1, 3:2, 4:3), cooling to icy blue for tritones and minor seconds."
+            ConoscopicColorScheme.SPECTRUM ->
+                "Physical optical wavelength per scale degree, anchoring tonic 1̂ in ruby red (405 THz) across the visible rainbow up to violet 7̂."
+            ConoscopicColorScheme.SACRED_DEGREE ->
+                "Colors each ring by its functional scale degree using Acquiring's degree palette (1̂ red, 4̂ green, 5̂ indigo) with modal-alteration shifts."
+            ConoscopicColorScheme.AURORA ->
+                "Jewel-toned harmonic palette blending turquoise, emerald, magenta, and gold across scale degrees for high contrast."
+            ConoscopicColorScheme.MICHEL_LEVY ->
+                "Classical polarized-light mineralogy broadband white-light spectrum producing authentic Newton interference-order colors (always additive Blend)."
+            ConoscopicColorScheme.SODIUM ->
+                "Monochromatic 589 nm sodium-vapor amber light, isolating pure ring geometry, symmetry, and dark-cross structure."
+        }
+    )
+
+    ConoscopicOptionKind.BAND_SEPARATION -> {
+        val isMichelLevy = preferences.colorScheme == ConoscopicColorScheme.MICHEL_LEVY
+        val effectiveCrisp = preferences.crispDiscreteBands && !isMichelLevy
+        ConoscopicOptionHint(
+            optionTitle = "Band Separation",
+            optionDescription = "Controls whether simultaneous chord tones separate into distinct colored ribbons or overlap physically as additive light.",
+            currentSelectionLabel = when {
+                isMichelLevy -> "Blend (locked by Michel-Lévy)"
+                effectiveCrisp -> "Crisp"
+                else -> "Blend"
+            },
+            currentSelectionDescription = when {
+                isMichelLevy ->
+                    "Locked to physical additive Blend because Michel-Lévy uses a continuous broadband white-light spectrum."
+                effectiveCrisp ->
+                    "Staggers ring phase and sharpens band edges so each chord tone reads as a distinct colored ribbon without washing to white."
+                else ->
+                    "True physical additive overlap with zero phase stagger — exact pitch-ratio rings align into dark consonance nodes (such as Major's 4:5:6 ring)."
+            }
+        )
+    }
+
+    ConoscopicOptionKind.FREQUENCY_MODE -> ConoscopicOptionHint(
+        optionTitle = "Frequency Mapping (ν)",
+        optionDescription = "Sets how musical pitch height maps to optical light frequency (ν), controlling ring spacing and spectral hue.",
+        currentSelectionLabel = preferences.frequencyMode.label,
+        currentSelectionDescription = when (preferences.frequencyMode) {
+            ConoscopicFrequencyMode.OCTAVE_FOLDED ->
+                "Anchors pitch-class color to the key tonic (same hue in every octave) while doubling ring count per octave as pitch rises."
+            ConoscopicFrequencyMode.REGISTER_MAPPED ->
+                "Maps absolute MIDI pitch monotonically across the full register from deep bass red (C2) up to bright treble violet (C6)."
+        }
+    )
+
+    ConoscopicOptionKind.COMPENSATOR_PLATE -> ConoscopicOptionHint(
+        optionTitle = "Compensator Plate",
+        optionDescription = "Inserts an optical waveplate into the microscope path to reveal Major (+) vs. Minor (−) optic sign and melodic spiral direction.",
+        currentSelectionLabel = preferences.compensator.label,
+        currentSelectionDescription = when (preferences.compensator) {
+            ConoscopicCompensator.TENTH_WAVE ->
+                "Subtle 55 nm tenth-wave plate — keeps the dark cross ~90% dark while swapping Major (+) vs. Minor (−) quadrants and making ascending vs. descending melody spirals visibly distinct."
+            ConoscopicCompensator.QUARTER_WAVE_MICA ->
+                "137.5 nm quarter-wave mica plate — converts crossed-polar figures into strong quadrant contrasts highlighting optic sign."
+            ConoscopicCompensator.FULL_WAVE_GYPSUM ->
+                "530 nm full-wave gypsum (sensitive-tint) plate — turns the dark cross first-order magenta so additive quadrants shift blue and subtractive quadrants shift yellow."
+            ConoscopicCompensator.OFF ->
+                "No compensator plate — maximally dark crossed-polar Maltese cross and isogyres, symmetric between (+) and (−) optic signs."
+        }
+    )
+
+    ConoscopicOptionKind.POLARS -> ConoscopicOptionHint(
+        optionTitle = "Polarizers",
+        optionDescription = "Sets the relative angle between the lower polarizer and upper analyzer in the polarized-light microscope.",
+        currentSelectionLabel = if (preferences.parallelPolars) "Parallel (0°)" else "Crossed (90°)",
+        currentSelectionDescription = if (preferences.parallelPolars) {
+            "Parallel polars — exact inverse complement of crossed polars, turning dark extinction crosses and isogyres into bright light bands."
+        } else {
+            "Standard crossed polars — extinction axes form a dark Maltese cross or dark isogyres, and silent rests fade to black."
+        }
+    )
+
+    ConoscopicOptionKind.MELODY_LAYER -> ConoscopicOptionHint(
+        optionTitle = "Melody Layer",
+        optionDescription = "Shows or hides the active melody note's optical layer (turning Melody off in Split view collapses to a single Chords stage).",
+        currentSelectionLabel = if (preferences.includeMelody) "On" else "Off",
+        currentSelectionDescription = if (preferences.includeMelody) {
+            "Displays the sounding melody note's pitch frequency, Krumhansl-Kessler tonal stability (2V), and melodic leap spiral handedness (ρ)."
+        } else {
+            "Harmony-only view driven strictly by the chord progression without melody lines."
+        }
+    )
+}
 
 private val CONOSCOPIC_STAGE_BG = Color(0xFF0B0D13)
 private val CONOSCOPIC_APERTURE_BG = Color(0xFF050609)
@@ -236,6 +431,14 @@ private fun ConoscopicPlaybackPageContent(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     var colorMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var guidesMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var activeHintOptionName by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeHintOption = activeHintOptionName?.let { name ->
+        ConoscopicOptionKind.entries.firstOrNull { it.name == name }
+    }
+    val openHint = { option: ConoscopicOptionKind ->
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        activeHintOptionName = option.name
+    }
 
     val nextStageMode = when (preferences.stageMode) {
         ConoscopicStageMode.OPTICS -> ConoscopicStageMode.CRYSTAL
@@ -615,6 +818,7 @@ private fun ConoscopicPlaybackPageContent(
                 contentDesc = "Visualizer stage mode",
                 stateDesc = preferences.stageMode.label,
                 testTag = CONOSCOPIC_STAGE_MODE_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.STAGE) },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPreferencesChange(preferences.copy(stageMode = nextStageMode))
@@ -627,6 +831,7 @@ private fun ConoscopicPlaybackPageContent(
                     contentDesc = "Crystal rendering style",
                     stateDesc = preferences.crystalStyle.label,
                     testTag = CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG,
+                    onLongClick = { openHint(ConoscopicOptionKind.CRYSTAL_LOOK) },
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPreferencesChange(preferences.copy(crystalStyle = nextCrystalStyle))
@@ -655,6 +860,7 @@ private fun ConoscopicPlaybackPageContent(
                         contentDesc = "3D gem internal optical guides",
                         stateDesc = guidesStateLabel,
                         testTag = CONOSCOPIC_CRYSTAL_GUIDES_TEST_TAG,
+                        onLongClick = { openHint(ConoscopicOptionKind.CRYSTAL_GUIDES) },
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             guidesMenuExpanded = true
@@ -782,6 +988,7 @@ private fun ConoscopicPlaybackPageContent(
                     contentDesc = "Separate chord and melody visuals",
                     stateDesc = if (preferences.splitChordAndMelody) "Split" else "Single",
                     testTag = CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG,
+                    onLongClick = { openHint(ConoscopicOptionKind.LAYOUT_VIEW) },
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val nextSplit = !preferences.splitChordAndMelody
@@ -797,11 +1004,12 @@ private fun ConoscopicPlaybackPageContent(
             Box {
                 ConoscopicControlChip(
                     label = "Color: ${preferences.colorScheme.label}",
-                    active = preferences.colorScheme != ConoscopicColorScheme.SPECTRUM,
+                    active = preferences.colorScheme != ConoscopicColorScheme.CONSONANCE,
                     contentDesc = "Conoscopic color scheme",
                     stateDesc = preferences.colorScheme.label,
                     testTag = CONOSCOPIC_COLOR_SCHEME_TEST_TAG,
                     swatchColors = preferences.colorScheme.previewSwatches,
+                    onLongClick = { openHint(ConoscopicOptionKind.COLOR_SCHEME) },
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         colorMenuExpanded = true
@@ -881,6 +1089,7 @@ private fun ConoscopicPlaybackPageContent(
                     else -> "Blend"
                 },
                 testTag = CONOSCOPIC_BANDS_MODE_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.BAND_SEPARATION) },
                 onClick = {
                     if (!isMichelLevy) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -896,6 +1105,7 @@ private fun ConoscopicPlaybackPageContent(
                 contentDesc = "Frequency mapping mode",
                 stateDesc = preferences.frequencyMode.label,
                 testTag = CONOSCOPIC_FREQ_MODE_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.FREQUENCY_MODE) },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPreferencesChange(preferences.copy(frequencyMode = nextFrequencyMode))
@@ -907,6 +1117,7 @@ private fun ConoscopicPlaybackPageContent(
                 contentDesc = "Compensator plate",
                 stateDesc = preferences.compensator.label,
                 testTag = CONOSCOPIC_COMPENSATOR_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.COMPENSATOR_PLATE) },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPreferencesChange(preferences.copy(compensator = nextCompensator))
@@ -918,6 +1129,7 @@ private fun ConoscopicPlaybackPageContent(
                 contentDesc = "Polarizer analyzer angle",
                 stateDesc = if (preferences.parallelPolars) "Parallel" else "Crossed",
                 testTag = CONOSCOPIC_POLARS_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.POLARS) },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPreferencesChange(preferences.copy(parallelPolars = !preferences.parallelPolars))
@@ -929,6 +1141,7 @@ private fun ConoscopicPlaybackPageContent(
                 contentDesc = "Include melody optical line",
                 stateDesc = if (preferences.includeMelody) "On" else "Off",
                 testTag = CONOSCOPIC_MELODY_TOGGLE_TEST_TAG,
+                onLongClick = { openHint(ConoscopicOptionKind.MELODY_LAYER) },
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     val nextMelody = !preferences.includeMelody
@@ -939,6 +1152,13 @@ private fun ConoscopicPlaybackPageContent(
                         )
                     )
                 }
+            )
+        }
+
+        if (activeHintOption != null) {
+            ConoscopicOptionHintDialog(
+                hint = conoscopicOptionHintFor(activeHintOption, preferences),
+                onDismiss = { activeHintOptionName = null }
             )
         }
 
@@ -1433,6 +1653,7 @@ private fun ConoscopicSwatchStrip(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConoscopicControlChip(
     label: String,
@@ -1442,6 +1663,7 @@ private fun ConoscopicControlChip(
     testTag: String,
     enabled: Boolean = true,
     swatchColors: List<Long>? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val bg = when {
@@ -1459,15 +1681,20 @@ private fun ConoscopicControlChip(
         active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
         else -> CONOSCOPIC_CARD_BORDER
     }
+    val shape = RoundedCornerShape(10.dp)
     Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
+        shape = shape,
         color = bg,
         contentColor = fg,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .height(34.dp)
+            .clip(shape)
+            .combinedClickable(
+                onClick = { if (enabled) onClick() },
+                onLongClick = onLongClick,
+                onLongClickLabel = "Show option description"
+            )
             .testTag(testTag)
             .semantics {
                 contentDescription = contentDesc
@@ -1494,6 +1721,81 @@ private fun ConoscopicControlChip(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
+        }
+    }
+}
+
+@Composable
+private fun ConoscopicOptionHintDialog(
+    hint: ConoscopicOptionHint,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = CONOSCOPIC_CARD_BG,
+            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onDismiss)
+                .testTag(CONOSCOPIC_OPTION_HINT_TEST_TAG)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "OPTION GUIDE · HOLD ANY CHIP",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            letterSpacing = 0.8.sp
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = hint.optionTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                Text(
+                    text = hint.optionDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.88f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CONOSCOPIC_STAGE_BG,
+                    border = BorderStroke(1.dp, CONOSCOPIC_CARD_BORDER),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Current: ${hint.currentSelectionLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = hint.currentSelectionDescription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CONOSCOPIC_MUTED_TEXT
+                        )
+                    }
+                }
+                Text(
+                    text = "Tap to close",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CONOSCOPIC_MUTED_TEXT.copy(alpha = 0.72f),
+                    modifier = Modifier.align(Alignment.End)
+                )
+            }
         }
     }
 }

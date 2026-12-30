@@ -232,12 +232,12 @@ internal class ConoscopicSectionData(
 @Immutable
 internal data class ConoscopicVisualPreferences(
     val frequencyMode: ConoscopicFrequencyMode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
-    val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.SPECTRUM,
+    val colorScheme: ConoscopicColorScheme = ConoscopicColorScheme.CONSONANCE,
     val compensator: ConoscopicCompensator = ConoscopicCompensator.TENTH_WAVE,
     val parallelPolars: Boolean = false,
     val includeMelody: Boolean = true,
     val splitChordAndMelody: Boolean = true,
-    val crispDiscreteBands: Boolean = false,
+    val crispDiscreteBands: Boolean = true,
     val stageMode: ConoscopicStageMode = ConoscopicStageMode.OPTICS,
     val crystalStyle: CrystalVisualStyle = CrystalVisualStyle.GEM_3D,
     val showCrystalIndicatrix: Boolean = false,
