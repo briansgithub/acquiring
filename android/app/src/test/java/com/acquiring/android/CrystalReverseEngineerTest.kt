@@ -260,7 +260,7 @@ class CrystalReverseEngineerTest {
 
     @Test
     fun mineralCatalogCoversAllSevenSystemsAndZeroAllocMutableInversionMatchesAllocatingInvert() {
-        assertEquals(18, CrystalReverseEngineer.ALL_MINERALS.size)
+        assertEquals(19, CrystalReverseEngineer.ALL_MINERALS.size)
         for (mineral in CrystalReverseEngineer.ALL_MINERALS) {
             assertTrue(mineral.name.isNotBlank())
             assertTrue(mineral.formula.isNotBlank())
@@ -501,6 +501,7 @@ class CrystalReverseEngineerTest {
         assertEquals(CrystalSystem.HEXAGONAL, ci7.system)
         assertEquals("3̄m", ci7.pointGroup)
         assertEquals("Calcite Rhombohedron", ci7.habitName)
+        assertEquals("Iceland Spar Calcite", ci7.mineral.name)
         assertEquals(CrystalSystem.ORTHORHOMBIC, cIII.system)
         assertEquals("Tanzanite", cIII.mineral.name)
         assertEquals(CrystalSystem.ORTHORHOMBIC, cVI.system)

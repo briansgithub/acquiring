@@ -81,7 +81,8 @@ internal data class HarmonicCrystalSpec(
         opticSign = opticSign,
         twoVDeg = opticHalfAngleDeg * 2f,
         chirality = (opticalActivityRad / 0.85f).coerceIn(-1f, 1f),
-        isThirdlessDyad = isThirdlessDyad
+        isThirdlessDyad = isThirdlessDyad,
+        isCalciteHabit = system == CrystalSystem.HEXAGONAL && plateThicknessScale >= 1.25f
     )
 )
 
@@ -207,6 +208,14 @@ internal object CrystalReverseEngineer {
         opticClass = "Uniaxial (−)",
         drawableResId = R.drawable.crystal_specimen_aquamarine
     )
+    internal val MINERAL_CALCITE = MineralSpecimenProfile(
+        key = "calcite",
+        name = "Iceland Spar Calcite",
+        formula = "CaCO₃",
+        system = CrystalSystem.HEXAGONAL,
+        opticClass = "Uniaxial (−)",
+        drawableResId = R.drawable.crystal_specimen_calcite
+    )
     internal val MINERAL_IMPERIAL_TOPAZ = MineralSpecimenProfile(
         key = "imperial_topaz",
         name = "Imperial Topaz",
@@ -292,6 +301,7 @@ internal object CrystalReverseEngineer {
         MINERAL_RUBY,
         MINERAL_EMERALD,
         MINERAL_AQUAMARINE,
+        MINERAL_CALCITE,
         MINERAL_IMPERIAL_TOPAZ,
         MINERAL_PERIDOT,
         MINERAL_TANZANITE,
@@ -420,7 +430,8 @@ internal object CrystalReverseEngineer {
         opticSign: Float,
         twoVDeg: Float = 0f,
         chirality: Float = 0f,
-        isThirdlessDyad: Boolean = false
+        isThirdlessDyad: Boolean = false,
+        isCalciteHabit: Boolean = false
     ): MineralSpecimenProfile = when (system) {
         CrystalSystem.ISOMETRIC ->
             if (opticSign < 0f) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
@@ -429,7 +440,7 @@ internal object CrystalReverseEngineer {
             if (isThirdlessDyad) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
 
         CrystalSystem.HEXAGONAL ->
-            MINERAL_EMERALD
+            if (isCalciteHabit) MINERAL_CALCITE else MINERAL_EMERALD
 
         CrystalSystem.TRIGONAL ->
             if (chirality < -0.02f) MINERAL_AMETHYST else MINERAL_CITRINE
@@ -696,7 +707,8 @@ internal object CrystalReverseEngineer {
                     MINERAL_CITRINE
                 }
 
-            CrystalSystem.HEXAGONAL -> MINERAL_EMERALD
+            CrystalSystem.HEXAGONAL ->
+                if (dn >= 0.050f) MINERAL_CALCITE else MINERAL_EMERALD
 
             CrystalSystem.ORTHORHOMBIC -> when {
                 opticSign < 0f -> MINERAL_ARAGONITE
