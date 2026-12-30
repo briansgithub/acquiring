@@ -19,10 +19,12 @@ internal const val SPEED_OF_LIGHT_NM_THZ = 299_792.458f
 internal const val CONOSCOPIC_MAX_SPECTRAL_LINES = 8
 
 /**
- * Optical crystal plate constants calibrated for a 0.24 mm (240,000 nm) conoscopic crystal slab
- * so triads render 3-4 vivid interference rings and extended/altered chords bloom to 8-11 rings.
+ * Optical crystal plate constants calibrated for a 0.28 mm (280,000 nm) base 3-note crystal slab
+ * with intrinsic Δn = 0.036 so a C-major triad spans ~3,625 nm at the pupil rim and places its
+ * exact 4 : 5 : 6 dark consonance nodal ring (2,961 nm) cleanly inside the aperture at r ≈ 0.90.
  */
-internal const val CONOSCOPIC_THICKNESS_NM = 240_000f
+internal const val CONOSCOPIC_THICKNESS_NM = 280_000f
+internal const val CONOSCOPIC_BASE_BIREFRINGENCE = 0.036f
 internal const val CONOSCOPIC_NUMERICAL_APERTURE = 0.85f
 internal const val CONOSCOPIC_MEAN_REFRACTIVE_INDEX = 1.55f
 
@@ -70,8 +72,9 @@ internal enum class ConoscopicFrequencyMode(val label: String) {
 
 internal enum class ConoscopicCompensator(val label: String, val retardationNm: Float) {
     OFF("Off", 0f),
-    FULL_WAVE_GYPSUM("λ", 530f),
-    QUARTER_WAVE_MICA("λ/4", 137.5f)
+    TENTH_WAVE("λ/10", 55f),
+    QUARTER_WAVE_MICA("λ/4", 137.5f),
+    FULL_WAVE_GYPSUM("λ", 530f)
 }
 
 internal enum class ConoscopicColorScheme(
@@ -125,14 +128,16 @@ internal data class ConoscopicSpectralLine(
     val isMelody: Boolean = false,
     val consonanceLcm: Int? = null,
     /** Melatope-safe phase stagger in radians so discrete playing scale degrees separate cleanly. */
-    val phaseOffsetRad: Float = 0f
+    val phaseOffsetRad: Float = 0f,
+    /** Unfolded spatial ring frequency in THz (doubles each octave; preserves exact 4:5:6 chord ratios). */
+    val ringFrequencyTHz: Float = opticalFrequencyTHz
 )
 
 @Immutable
 internal data class ConoscopicOpticalState(
     val stageAngleRad: Float = 0f,
     val opticHalfAngleRad: Float = 0f,
-    val birefringence: Float = 0.024f,
+    val birefringence: Float = CONOSCOPIC_BASE_BIREFRINGENCE,
     val opticSign: Float = 1f,
     val cutTiltRad: Float = 0f,
     val cutAzimuthRad: Float = 0f,
@@ -140,22 +145,30 @@ internal data class ConoscopicOpticalState(
     val analyzerAngleRad: Float = (PI / 2.0).toFloat(),
     val compensatorNm: Float = 0f,
     /**
-     * Axial optical activity (gyrotropy) rotation angle `rho` in radians at 550 THz.
-     * Nonzero values twist the dark cross into authentic quartz-like Airy spirals and
-     * illuminate the melatope bull's-eye via exact SU(2) elliptical birefringence.
+     * Axial optical activity (gyrotropy) rotation angle `rho` in radians at 550 THz (melody only).
+     * Combined with the λ/10 compensator plate, `+rho` and `-rho` twist the cross into visibly
+     * opposite-handed Airy spirals.
      */
     val opticalActivityRad: Float = 0f,
-    /** Cauchy birefringence dispersion strength (fanned prismatic rainbow edges across rings). */
-    val dispersion: Float = 0.14f,
-    /** Live radial breathing scale on crystal thickness `d` (expands/contracts isochromes). */
+    /**
+     * Signed optic-axis dispersion in `[-1, +1]` centered at Dorian = `0`:
+     * `+1` (Lydian) spreads blue eyes wider (`r < v`), `-1` (Locrian) spreads red eyes wider (`r > v`).
+     * Zero effect when `opticHalfAngleRad == 0` (Tonic I / i).
+     */
+    val dispersion: Float = 0f,
+    /** Crystal plate thickness multiplier (1 equal layer per chord note; unaffected by beat pulse). */
     val thicknessScale: Float = 1f,
     /**
-     * Band sharpness exponent: `1.0` = classical additive mixing (used for Blend & Michel-Levy),
-     * `2.8` = sharpened, non-washing discrete scale-degree interference ribbons (Crisp mode).
+     * Band sharpness exponent: `1.0` = classical additive mixing (exact 4:5:6 ring ratios, default),
+     * `2.8` = sharpened discrete scale-degree interference ribbons (optional Crisp mode).
      */
-    val bandSharpness: Float = CONOSCOPIC_CRISP_BAND_SHARPNESS,
+    val bandSharpness: Float = CONOSCOPIC_BLEND_BAND_SHARPNESS,
     val overallIntensity: Float = 1f,
-    val lines: List<ConoscopicSpectralLine> = emptyList()
+    val lines: List<ConoscopicSpectralLine> = emptyList(),
+    /** Whole-microscope view rotation in radians (15 deg per fifth on mid-song key modulations). */
+    val viewRotationRad: Float = 0f,
+    /** Authoritative forward crystal definition driving both 3D crystal and HUD by construction. */
+    val crystalSpec: HarmonicCrystalSpec? = null
 )
 
 @Immutable
@@ -163,12 +176,12 @@ internal data class LinearRgb(val r: Float, val g: Float, val b: Float)
 
 /**
  * Mutable scratch buffer mirroring [ConoscopicOpticalState] so the 60 Hz draw pass evaluates
- * target breathing and spring smoothing with zero per-frame heap allocations (SR-11).
+ * target brightness and spring smoothing with zero per-frame heap allocations (SR-11).
  */
 internal class ConoscopicMutableOpticalState(
     var stageAngleRad: Float = 0f,
     var opticHalfAngleRad: Float = 0f,
-    var birefringence: Float = 0.024f,
+    var birefringence: Float = CONOSCOPIC_BASE_BIREFRINGENCE,
     var opticSign: Float = 1f,
     var cutTiltRad: Float = 0f,
     var cutAzimuthRad: Float = 0f,
@@ -176,11 +189,13 @@ internal class ConoscopicMutableOpticalState(
     var analyzerAngleRad: Float = (PI / 2.0).toFloat(),
     var compensatorNm: Float = 0f,
     var opticalActivityRad: Float = 0f,
-    var dispersion: Float = 0.14f,
+    var dispersion: Float = 0f,
     var thicknessScale: Float = 1f,
-    var bandSharpness: Float = CONOSCOPIC_CRISP_BAND_SHARPNESS,
+    var bandSharpness: Float = CONOSCOPIC_BLEND_BAND_SHARPNESS,
     var overallIntensity: Float = 1f,
-    var lines: List<ConoscopicSpectralLine> = emptyList()
+    var lines: List<ConoscopicSpectralLine> = emptyList(),
+    var viewRotationRad: Float = 0f,
+    var crystalSpec: HarmonicCrystalSpec? = null
 ) {
     fun copyFrom(src: ConoscopicOpticalState) {
         stageAngleRad = src.stageAngleRad
@@ -198,6 +213,8 @@ internal class ConoscopicMutableOpticalState(
         bandSharpness = src.bandSharpness
         overallIntensity = src.overallIntensity
         lines = src.lines
+        viewRotationRad = src.viewRotationRad
+        crystalSpec = src.crystalSpec
     }
 
     fun toImmutable(): ConoscopicOpticalState = ConoscopicOpticalState(
@@ -215,7 +232,9 @@ internal class ConoscopicMutableOpticalState(
         thicknessScale = thicknessScale,
         bandSharpness = bandSharpness,
         overallIntensity = overallIntensity,
-        lines = lines
+        lines = lines,
+        viewRotationRad = viewRotationRad,
+        crystalSpec = crystalSpec
     )
 }
 
@@ -237,6 +256,8 @@ internal class ConoscopicPreparedFrame {
     var cosV = 1f
     var gammaCoeff = 0f
     var opticalActivity = 0f
+    var viewCos = 1f
+    var viewSin = 0f
 
     var cosP = 1f
     var sinP = 0f
@@ -248,8 +269,8 @@ internal class ConoscopicPreparedFrame {
     var cosAPSum = 0f
     var sinAPSum = 1f
 
-    var sharpness = CONOSCOPIC_CRISP_BAND_SHARPNESS
-    var sepMix = 1f
+    var sharpness = CONOSCOPIC_BLEND_BAND_SHARPNESS
+    var sepMix = 0f
     var overallIntensity = 1f
     var hasCompensator = false
     var maxFreqTHz = CONOSCOPIC_REF_FREQ_THZ
@@ -257,6 +278,8 @@ internal class ConoscopicPreparedFrame {
     var lineCount = 0
     val lineGammaScale = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val lineRhoScale = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val lineSinV = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    val lineCosV = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES) { 1f }
     val weight = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val linePeakWeight = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val colorR = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
@@ -270,10 +293,11 @@ internal class ConoscopicPreparedFrame {
     private var cachedLineCount = -1
     private var cachedDispersion = Float.NaN
     private var cachedCompensatorNm = Float.NaN
+    private var cachedOpticHalfAngleRad = Float.NaN
 
     /**
-     * Populates frame constants from [state]. Returns `true` if spectral-line arrays changed
-     * since the previous call (used by AGSL renderer to skip redundant JNI array uploads).
+     * Populates frame constants from [state]. Returns `true` if spectral-line or eye-dispersion
+     * arrays changed since the previous call (used by AGSL renderer to skip redundant JNI uploads).
      */
     fun prepare(state: ConoscopicMutableOpticalState): Boolean = prepare(
         stageAngleRad = state.stageAngleRad,
@@ -290,7 +314,8 @@ internal class ConoscopicPreparedFrame {
         thicknessScale = state.thicknessScale,
         bandSharpness = state.bandSharpness,
         overallIntensity = state.overallIntensity,
-        lines = state.lines
+        lines = state.lines,
+        viewRotationRad = state.viewRotationRad
     )
 
     fun prepare(state: ConoscopicOpticalState): Boolean = prepare(
@@ -308,7 +333,8 @@ internal class ConoscopicPreparedFrame {
         thicknessScale = state.thicknessScale,
         bandSharpness = state.bandSharpness,
         overallIntensity = state.overallIntensity,
-        lines = state.lines
+        lines = state.lines,
+        viewRotationRad = state.viewRotationRad
     )
 
     fun prepare(
@@ -326,7 +352,8 @@ internal class ConoscopicPreparedFrame {
         thicknessScale: Float,
         bandSharpness: Float,
         overallIntensity: Float,
-        lines: List<ConoscopicSpectralLine>
+        lines: List<ConoscopicSpectralLine>,
+        viewRotationRad: Float = 0f
     ): Boolean {
         val cSt = cos(stageAngleRad)
         val sSt = sin(stageAngleRad)
@@ -355,6 +382,8 @@ internal class ConoscopicPreparedFrame {
         cosV = cos(opticHalfAngleRad)
         gammaCoeff = opticSign * CONOSCOPIC_THICKNESS_NM * thicknessScale * birefringence
         opticalActivity = opticalActivityRad
+        viewCos = cos(viewRotationRad)
+        viewSin = sin(viewRotationRad)
 
         cosP = cos(polarizerAngleRad)
         sinP = sin(polarizerAngleRad)
@@ -375,13 +404,15 @@ internal class ConoscopicPreparedFrame {
         val linesDirty = cachedLines !== lines ||
             cachedLineCount != count ||
             cachedDispersion != dispersion ||
-            cachedCompensatorNm != compensatorNm
+            cachedCompensatorNm != compensatorNm ||
+            abs(cachedOpticHalfAngleRad - opticHalfAngleRad) > 1e-5f
 
         if (linesDirty) {
             cachedLines = lines
             cachedLineCount = count
             cachedDispersion = dispersion
             cachedCompensatorNm = compensatorNm
+            cachedOpticHalfAngleRad = opticHalfAngleRad
             lineCount = count
             val countF = count.coerceAtLeast(1).toFloat()
             val twoPiOverC = (2.0 * PI / SPEED_OF_LIGHT_NM_THZ.toDouble()).toFloat()
@@ -390,11 +421,16 @@ internal class ConoscopicPreparedFrame {
             for (i in 0 until CONOSCOPIC_MAX_SPECTRAL_LINES) {
                 if (i < count) {
                     val line = lines[i]
-                    val freq = line.opticalFrequencyTHz
-                    if (freq > peakFreq) peakFreq = freq
-                    val dispFactor = 1f + dispersion * (freq - CONOSCOPIC_REF_FREQ_THZ) / 220f
-                    lineGammaScale[i] = twoPiOverC * freq * dispFactor
-                    val freqRatio = freq / CONOSCOPIC_REF_FREQ_THZ
+                    val colorFreq = line.opticalFrequencyTHz
+                    val ringFreq = line.ringFrequencyTHz
+                    if (ringFreq > peakFreq) peakFreq = ringFreq
+                    lineGammaScale[i] = twoPiOverC * ringFreq
+                    val freqOffset = (colorFreq - CONOSCOPIC_REF_FREQ_THZ) / 200f
+                    val lineV = (opticHalfAngleRad * (1f + 0.16f * dispersion * freqOffset))
+                        .coerceIn(0f, 0.72f)
+                    lineSinV[i] = sin(lineV)
+                    lineCosV[i] = cos(lineV)
+                    val freqRatio = colorFreq / CONOSCOPIC_REF_FREQ_THZ
                     lineRhoScale[i] = 2f * freqRatio * freqRatio
                     val w = line.weight
                     weight[i] = w
@@ -404,7 +440,7 @@ internal class ConoscopicPreparedFrame {
                     colorB[i] = line.linearB
                     phaseOffset[i] = line.phaseOffsetRad
                     if (hasCompensator) {
-                        val halfComp = piOverC * compensatorNm * freq
+                        val halfComp = piOverC * compensatorNm * colorFreq
                         compCos[i] = cos(halfComp)
                         compSin[i] = sin(halfComp)
                     } else {
@@ -414,6 +450,8 @@ internal class ConoscopicPreparedFrame {
                 } else {
                     lineGammaScale[i] = 0f
                     lineRhoScale[i] = 0f
+                    lineSinV[i] = sinV
+                    lineCosV[i] = cosV
                     weight[i] = 0f
                     linePeakWeight[i] = 0f
                     colorR[i] = 0f
@@ -439,10 +477,13 @@ internal class ConoscopicPreparedFrame {
         val r = sqrt(r2)
         val edgeAlpha = fastSmoothstep(1.0f, 0.978f, r)
 
+        val uRot = u * viewCos + v * viewSin
+        val vRot = -u * viewSin + v * viewCos
+
         if (lineCount <= 0) {
             var c = 0f
             if (showCrosshairs) {
-                val axisDist = minOf(abs(u), abs(v))
+                val axisDist = minOf(abs(uRot), abs(vRot))
                 c = (1f - fastSmoothstep(0.003f, 0.010f, axisDist)) * 0.18f
             }
             val aInt = (edgeAlpha * 255f + 0.5f).toInt().coerceIn(0, 255)
@@ -451,8 +492,8 @@ internal class ConoscopicPreparedFrame {
         }
 
         val k = CONOSCOPIC_NUMERICAL_APERTURE / CONOSCOPIC_MEAN_REFRACTIVE_INDEX
-        val sxLab = u * k
-        val syLab = v * k
+        val sxLab = uRot * k
+        val syLab = vRot * k
         val szLab = sqrt(max(1f - sxLab * sxLab - syLab * syLab, 1e-4f))
 
         val sx = m00 * sxLab + m01 * syLab + m02 * szLab
@@ -461,13 +502,8 @@ internal class ConoscopicPreparedFrame {
 
         val dot1 = (sx * sinV + sz * cosV).coerceIn(-1f, 1f)
         val dot2 = (-sx * sinV + sz * cosV).coerceIn(-1f, 1f)
-        val sin1 = sqrt(max(0f, 1f - dot1 * dot1))
-        val sin2 = sqrt(max(0f, 1f - dot2 * dot2))
-
-        val baseGammaNm = gammaCoeff * sin1 * sin2 / szLab
         val axialFactor = max(abs(dot1), abs(dot2)) * sz / szLab
         val effectiveRho = opticalActivity * axialFactor
-        val melatopeMask = fastSmoothstep(0f, 220f, abs(baseGammaNm))
 
         val p1x = sinV - sx * dot1
         val p1y = -sy * dot1
@@ -530,7 +566,15 @@ internal class ConoscopicPreparedFrame {
         for (i in 0 until lineCount) {
             val w = weight[i]
             if (w <= 0f) continue
-            val delta = baseGammaNm * lineGammaScale[i] + phaseOffset[i] * melatopeMask
+            val lSinV = lineSinV[i]
+            val lCosV = lineCosV[i]
+            val lDot1 = (sx * lSinV + sz * lCosV).coerceIn(-1f, 1f)
+            val lDot2 = (-sx * lSinV + sz * lCosV).coerceIn(-1f, 1f)
+            val lSin1 = sqrt(max(0f, 1f - lDot1 * lDot1))
+            val lSin2 = sqrt(max(0f, 1f - lDot2 * lDot2))
+            val lineGammaNm = gammaCoeff * lSin1 * lSin2 / szLab
+            val melatopeMask = fastSmoothstep(0f, 220f, abs(lineGammaNm))
+            val delta = lineGammaNm * lineGammaScale[i] + phaseOffset[i] * melatopeMask
             val t: Float = if (!hasCompensator) {
                 if (!hasRho) {
                     val sH = sin(0.5f * delta)
@@ -622,7 +666,7 @@ internal class ConoscopicPreparedFrame {
         var outB = fastToneMap(blendedB * env)
 
         if (showCrosshairs) {
-            val axisDist = minOf(abs(u), abs(v))
+            val axisDist = minOf(abs(uRot), abs(vRot))
             val hair = (1f - fastSmoothstep(0.003f, 0.010f, axisDist)) * 0.18f
             outR = (outR + hair).coerceAtMost(1f)
             outG = (outG + hair).coerceAtMost(1f)
@@ -660,7 +704,9 @@ internal data class ConoscopicModalProfile(
     val brightnessNormalized: Float,
     val defaultOpticSign: Float,
     val hasDiatonicLeadingTone: Boolean,
-    val characteristicSemitones: IntArray
+    val characteristicSemitones: IntArray,
+    /** Optic-axis dispersion in `[-1, +1]` centered at Dorian = `0` (`+` bright blue-wider `r < v`, `-` dark red-wider `r > v`). */
+    val opticAxisDispersion: Float
 )
 
 internal object ConoscopicOptics {
@@ -707,7 +753,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = 1.0f,
             defaultOpticSign = 1f,
             hasDiatonicLeadingTone = true,
-            characteristicSemitones = intArrayOf(6) // #4
+            characteristicSemitones = intArrayOf(6), // #4
+            opticAxisDispersion = 1.00f
         ),
         "major" to ConoscopicModalProfile(
             canonicalScale = "major",
@@ -715,7 +762,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = 0.0f,
             defaultOpticSign = 1f,
             hasDiatonicLeadingTone = true,
-            characteristicSemitones = intArrayOf(11, 5) // 7, 4
+            characteristicSemitones = intArrayOf(11, 5), // 7, 4
+            opticAxisDispersion = 0.67f
         ),
         "mixolydian" to ConoscopicModalProfile(
             canonicalScale = "mixolydian",
@@ -723,7 +771,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.20f,
             defaultOpticSign = 1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(10) // b7
+            characteristicSemitones = intArrayOf(10), // b7
+            opticAxisDispersion = 0.33f
         ),
         "dorian" to ConoscopicModalProfile(
             canonicalScale = "dorian",
@@ -731,7 +780,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.40f,
             defaultOpticSign = -1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(9, 3, 10) // nat6, b3, b7
+            characteristicSemitones = intArrayOf(9, 3, 10), // nat6, b3, b7
+            opticAxisDispersion = 0.00f
         ),
         "harmonicMinor" to ConoscopicModalProfile(
             canonicalScale = "harmonicMinor",
@@ -739,7 +789,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.50f,
             defaultOpticSign = -1f,
             hasDiatonicLeadingTone = true,
-            characteristicSemitones = intArrayOf(11, 8, 3) // nat7, b6, b3
+            characteristicSemitones = intArrayOf(11, 8, 3), // nat7, b6, b3
+            opticAxisDispersion = -0.17f
         ),
         "minor" to ConoscopicModalProfile(
             canonicalScale = "minor",
@@ -747,7 +798,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.60f,
             defaultOpticSign = -1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(8, 3, 10) // b6, b3, b7
+            characteristicSemitones = intArrayOf(8, 3, 10), // b6, b3, b7
+            opticAxisDispersion = -0.33f
         ),
         "phrygianDominant" to ConoscopicModalProfile(
             canonicalScale = "phrygianDominant",
@@ -755,7 +807,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.70f,
             defaultOpticSign = 1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(1, 4, 8) // b2, nat3, b6
+            characteristicSemitones = intArrayOf(1, 4, 8), // b2, nat3, b6
+            opticAxisDispersion = -0.50f
         ),
         "phrygian" to ConoscopicModalProfile(
             canonicalScale = "phrygian",
@@ -763,7 +816,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -0.80f,
             defaultOpticSign = -1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(1, 8) // b2, b6
+            characteristicSemitones = intArrayOf(1, 8), // b2, b6
+            opticAxisDispersion = -0.67f
         ),
         "locrian" to ConoscopicModalProfile(
             canonicalScale = "locrian",
@@ -771,7 +825,8 @@ internal object ConoscopicOptics {
             brightnessNormalized = -1.0f,
             defaultOpticSign = -1f,
             hasDiatonicLeadingTone = false,
-            characteristicSemitones = intArrayOf(6, 1) // b5, b2
+            characteristicSemitones = intArrayOf(6, 1), // b5, b2
+            opticAxisDispersion = -1.00f
         )
     )
 
@@ -819,6 +874,21 @@ internal object ConoscopicOptics {
                 (CONOSCOPIC_REGISTER_MIN_THZ * exp(t * logRatio)).toFloat()
             }
         }
+    }
+
+    /**
+     * Computes exact unfolded pitch-to-ring spatial frequency in THz (`405 * 2^((midi - anchor)/12)`),
+     * doubling the ring count on every octave while preserving exact acoustic frequency ratios
+     * (e.g. 4:5:6 Major triad dark-ring alignment) without wrapping at the tonic boundary.
+     */
+    fun midiToUnfoldedRingFrequencyTHz(
+        midiNote: Int,
+        anchorTonicMidi: Int = 48
+    ): Float {
+        val semis = (midiNote - anchorTonicMidi).toDouble()
+        return (CONOSCOPIC_TONIC_ANCHOR_THZ.toDouble() * 2.0.pow(semis / 12.0))
+            .toFloat()
+            .coerceIn(180f, 1550f)
     }
 
     fun opticalFrequencyToWavelengthNm(freqTHz: Float): Float =
@@ -982,7 +1052,8 @@ internal object ConoscopicOptics {
         isChromatic: Boolean = false,
         modalBrightness: Float = 0f,
         consonanceNormalizedOverride: Float? = null,
-        consonanceLcmOverride: Int? = null
+        consonanceLcmOverride: Int? = null,
+        ringFrequencyTHzOverride: Float? = null
     ): ConoscopicSpectralLine {
         val freq = midiToOpticalFrequencyTHz(
             midiNote = midiNote,
@@ -1018,7 +1089,8 @@ internal object ConoscopicOptics {
             linearG = rgb.g,
             linearB = rgb.b,
             isMelody = isMelody,
-            consonanceLcm = lcm
+            consonanceLcm = lcm,
+            ringFrequencyTHz = ringFrequencyTHzOverride ?: freq
         )
     }
 
@@ -1236,9 +1308,10 @@ internal object ConoscopicOptics {
         polarizerAngleRad: Float,
         analyzerAngleRad: Float,
         opticalActivityRad: Float = 0f,
-        phaseOffsetRad: Float = 0f
+        phaseOffsetRad: Float = 0f,
+        ringFreqTHz: Float = freqTHz
     ): Float {
-        val delta = phaseRetardationRad(gammaNm, freqTHz) + phaseOffsetRad
+        val delta = phaseRetardationRad(gammaNm, ringFreqTHz) + phaseOffsetRad
         val freqRatio = freqTHz / CONOSCOPIC_REF_FREQ_THZ
         val twoRho = 2f * opticalActivityRad * freqRatio * freqRatio
 
@@ -1310,9 +1383,14 @@ internal object ConoscopicOptics {
         val r = sqrt(r2)
         val edgeAlpha = smoothstep(1.0f, 0.978f, r)
 
+        val cView = cos(state.viewRotationRad)
+        val sView = sin(state.viewRotationRad)
+        val uRot = u * cView + v * sView
+        val vRot = -u * sView + v * cView
+
         evaluateCrystalRay(
-            u = u,
-            v = v,
+            u = uRot,
+            v = vRot,
             stageAngleRad = state.stageAngleRad,
             opticHalfAngleRad = state.opticHalfAngleRad,
             birefringence = state.birefringence,
@@ -1322,11 +1400,9 @@ internal object ConoscopicOptics {
             outPair = scratchRay,
             thicknessScale = state.thicknessScale
         )
-        val baseGammaNm = scratchRay[0]
         val slowAzimuth = scratchRay[1]
         val axialFactor = if (scratchRay.size >= 3) scratchRay[2] else 1f
         val effectiveRho = state.opticalActivityRad * axialFactor
-        val melatopeMask = smoothstep(0f, 220f, abs(baseGammaNm))
         val sharpness = state.bandSharpness.coerceIn(1f, 4f)
         val sepMix = ((sharpness - 1f) / 1.8f).coerceIn(0f, 1f)
 
@@ -1342,11 +1418,32 @@ internal object ConoscopicOptics {
         val lines = state.lines
         val lineCount = minOf(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
         val countF = lineCount.coerceAtLeast(1).toFloat()
+        val hasEyeDispersion = abs(state.dispersion) > 1e-4f && state.opticHalfAngleRad > 1e-4f
+        val lineRay = if (hasEyeDispersion) FloatArray(3) else scratchRay
         for (i in 0 until lineCount) {
             val line = lines[i]
             if (line.weight <= 0f) continue
-            val dispFactor = 1f + state.dispersion * (line.opticalFrequencyTHz - CONOSCOPIC_REF_FREQ_THZ) / 220f
-            val gammaForLine = baseGammaNm * dispFactor
+            val gammaForLine = if (hasEyeDispersion) {
+                val freqOffset = (line.opticalFrequencyTHz - CONOSCOPIC_REF_FREQ_THZ) / 200f
+                val lineV = (state.opticHalfAngleRad * (1f + 0.16f * state.dispersion * freqOffset))
+                    .coerceIn(0f, 0.72f)
+                evaluateCrystalRay(
+                    u = uRot,
+                    v = vRot,
+                    stageAngleRad = state.stageAngleRad,
+                    opticHalfAngleRad = lineV,
+                    birefringence = state.birefringence,
+                    opticSign = state.opticSign,
+                    cutTiltRad = state.cutTiltRad,
+                    cutAzimuthRad = state.cutAzimuthRad,
+                    outPair = lineRay,
+                    thicknessScale = state.thicknessScale
+                )
+                lineRay[0]
+            } else {
+                scratchRay[0]
+            }
+            val melatopeMask = smoothstep(0f, 220f, abs(gammaForLine))
             val t = jonesTransmission(
                 slowAzimuthRad = slowAzimuth,
                 gammaNm = gammaForLine,
@@ -1355,7 +1452,8 @@ internal object ConoscopicOptics {
                 polarizerAngleRad = state.polarizerAngleRad,
                 analyzerAngleRad = state.analyzerAngleRad,
                 opticalActivityRad = effectiveRho,
-                phaseOffsetRad = line.phaseOffsetRad * melatopeMask
+                phaseOffsetRad = line.phaseOffsetRad * melatopeMask,
+                ringFreqTHz = line.ringFrequencyTHz
             )
             val contrib = t * line.weight
             accAddR += line.linearR * contrib
@@ -1392,7 +1490,7 @@ internal object ConoscopicOptics {
         var outB = toneMapAndGamma(blendedB * env)
 
         if (showCrosshairs) {
-            val axisDist = minOf(abs(u), abs(v))
+            val axisDist = minOf(abs(uRot), abs(vRot))
             val hair = (1f - smoothstep(0.003f, 0.010f, axisDist)) * 0.18f
             outR = (outR + hair).coerceAtMost(1f)
             outG = (outG + hair).coerceAtMost(1f)

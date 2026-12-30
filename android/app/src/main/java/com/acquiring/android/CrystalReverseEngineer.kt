@@ -1,5 +1,6 @@
 package com.acquiring.android
 
+import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -57,12 +58,42 @@ internal data class MineralSpecimenProfile(
 )
 
 /**
- * Complete crystallographic structure reverse-engineered from a [ConoscopicOpticalState]:
+ * Authoritative forward crystal definition derived directly from musical harmony or melody,
+ * driving both the 3D crystal renderer and the 2D conoscopic interference figure by construction
+ * so both views always match (inversions only tilt the internal cut plate; extensions only add
+ * plate thickness layers; beats only pulse brightness).
+ */
+@Immutable
+internal data class HarmonicCrystalSpec(
+    val system: CrystalSystem,
+    val opticSign: Float,
+    val opticHalfAngleDeg: Float,
+    val birefringence: Float,
+    val opticAxisDispersion: Float,
+    val plateThicknessScale: Float,
+    val cutTiltDeg: Float,
+    val stageAngleDeg: Float,
+    val viewRotationDeg: Float = 0f,
+    val opticalActivityRad: Float = 0f,
+    val isThirdlessDyad: Boolean = false,
+    val mineral: MineralSpecimenProfile = CrystalReverseEngineer.mineralForSpec(
+        system = system,
+        opticSign = opticSign,
+        twoVDeg = opticHalfAngleDeg * 2f,
+        chirality = (opticalActivityRad / 0.85f).coerceIn(-1f, 1f),
+        isThirdlessDyad = isThirdlessDyad
+    )
+)
+
+/**
+ * Complete crystallographic structure built from a forward [HarmonicCrystalSpec] or a standalone
+ * [ConoscopicOpticalState]:
  * - Exact optical indicatrix refractive indices `(nAlpha, nBeta, nGamma)`
  * - Crystal system, point group, chirality, and Bravais lattice `(a, b, c; alpha, beta, gamma)`
  * - Normalized Miller-index convex polyhedron planes `(planeNx, planeNy, planeNz, planeD)`
- * - 3D unit-cell corners (`24` floats) and `OA1`/`OA2` optic-axis unit vectors for Lattice overlay
- * - Curated real-world mineral species match
+ * - Cut-plate tilt (`cutTiltRad`) and extension thickness (`plateThicknessScale`) for internal 3D overlay
+ * - 3D unit-cell corners (`24` floats) and `OA1`/`OA2` optic-axis unit vectors
+ * - Curated real-world sign-accurate mineral species match (18 species)
  */
 internal class ReverseEngineeredCrystal(
     var system: CrystalSystem = CrystalSystem.TETRAGONAL,
@@ -71,12 +102,14 @@ internal class ReverseEngineeredCrystal(
     var habitName: String = "Dipyramidal Prism",
     var nAlpha: Float = 1.55f,
     var nBeta: Float = 1.55f,
-    var nGamma: Float = 1.57f,
-    var nAvg: Float = 1.56f,
+    var nGamma: Float = 1.59f,
+    var nAvg: Float = 1.57f,
     var opticAxialAngle2VDeg: Float = 0f,
     var opticSign: Float = 1f,
-    var birefringence: Float = 0.024f,
+    var birefringence: Float = CONOSCOPIC_BASE_BIREFRINGENCE,
     var chirality: Float = 0f,
+    var cutTiltRad: Float = 0f,
+    var plateThicknessScale: Float = 1f,
     var lattice: CrystalLatticeParameters = CrystalLatticeParameters(1f, 1f, 1.45f, 90f, 90f, 90f),
     var mineral: MineralSpecimenProfile = CrystalReverseEngineer.DEFAULT_MINERAL,
     var planeCount: Int = 0,
@@ -129,9 +162,9 @@ internal object CrystalReverseEngineer {
     internal val MINERAL_APOPHYLLITE = MineralSpecimenProfile(
         key = "apophyllite",
         name = "Apophyllite",
-        formula = "KCa₄Si₈O₂₀F·8H₂O",
+        formula = "KCa₄Si₈O₂₀(F,OH)·8H₂O",
         system = CrystalSystem.TETRAGONAL,
-        opticClass = "Uniaxial (+)",
+        opticClass = "Uniaxial (+/−)",
         drawableResId = R.drawable.crystal_specimen_apophyllite
     )
     internal val MINERAL_CITRINE = MineralSpecimenProfile(
@@ -198,6 +231,14 @@ internal object CrystalReverseEngineer {
         opticClass = "Biaxial (+)",
         drawableResId = R.drawable.crystal_specimen_tanzanite
     )
+    internal val MINERAL_ARAGONITE = MineralSpecimenProfile(
+        key = "aragonite",
+        name = "Aragonite",
+        formula = "CaCO₃",
+        system = CrystalSystem.ORTHORHOMBIC,
+        opticClass = "Biaxial (−)",
+        drawableResId = R.drawable.crystal_specimen_aragonite
+    )
     internal val MINERAL_KUNZITE = MineralSpecimenProfile(
         key = "kunzite",
         name = "Kunzite",
@@ -213,6 +254,14 @@ internal object CrystalReverseEngineer {
         system = CrystalSystem.MONOCLINIC,
         opticClass = "Biaxial (+)",
         drawableResId = R.drawable.crystal_specimen_azurite
+    )
+    internal val MINERAL_MALACHITE = MineralSpecimenProfile(
+        key = "malachite",
+        name = "Malachite",
+        formula = "Cu₂CO₃(OH)₂",
+        system = CrystalSystem.MONOCLINIC,
+        opticClass = "Biaxial (−)",
+        drawableResId = R.drawable.crystal_specimen_malachite
     )
     internal val MINERAL_RHODONITE = MineralSpecimenProfile(
         key = "rhodonite",
@@ -246,8 +295,10 @@ internal object CrystalReverseEngineer {
         MINERAL_IMPERIAL_TOPAZ,
         MINERAL_PERIDOT,
         MINERAL_TANZANITE,
+        MINERAL_ARAGONITE,
         MINERAL_KUNZITE,
         MINERAL_AZURITE,
+        MINERAL_MALACHITE,
         MINERAL_RHODONITE,
         MINERAL_KYANITE
     )
@@ -257,7 +308,8 @@ internal object CrystalReverseEngineer {
         invertInto(state, ReverseEngineeredCrystal())
 
     /**
-     * Zero-allocation inverse crystallography solver populating [out] in place from [state].
+     * Zero-allocation crystal builder populating [out] in place from [state] (using its forward
+     * [ConoscopicOpticalState.crystalSpec] directly whenever present).
      */
     fun invertInto(
         state: ConoscopicOpticalState,
@@ -271,18 +323,17 @@ internal object CrystalReverseEngineer {
         thicknessScale = state.thicknessScale,
         overallIntensity = state.overallIntensity,
         lines = state.lines,
-        out = out
+        out = out,
+        forwardSpec = state.crystalSpec
     )
 
     /**
-     * Zero-allocation inverse crystallography solver reading directly from a [ConoscopicMutableOpticalState]
+     * Zero-allocation crystal builder reading directly from a [ConoscopicMutableOpticalState]
      * scratch buffer inside the 60 Hz draw pass (`SR-11`).
      *
-     * When [targetLockState] is provided (the settled target optical state matching the HUD), the
-     * discrete crystallographic system, mineral species, and chiral handedness lock cleanly onto the
-     * target while all continuous parameters (`nAlpha..nGamma`, `2V`, lattice ratios/skew angles,
-     * optic axes, and Miller plane dimensions) animate smoothly from the spring-smoothed [state] —
-     * eliminating phantom intermediate polyhedron pops mid-transition.
+     * Uses the forward [HarmonicCrystalSpec] (from [targetLockState] or [state]) directly for
+     * crystal system, mineral species, and chiral handedness — never guessing crystal identity
+     * from `cutTilt` and never popping through phantom intermediate systems mid-transition.
      */
     fun invertMutableInto(
         state: ConoscopicMutableOpticalState,
@@ -298,15 +349,16 @@ internal object CrystalReverseEngineer {
         overallIntensity = state.overallIntensity,
         lines = state.lines,
         out = out,
-        targetLockState = targetLockState
+        targetLockState = targetLockState,
+        forwardSpec = targetLockState?.crystalSpec ?: state.crystalSpec
     )
 
     internal fun classifySystem(state: ConoscopicOpticalState): CrystalSystem {
-        val dn = state.birefringence.coerceIn(0.001f, 0.12f)
+        state.crystalSpec?.let { return it.system }
+        val dn = state.birefringence.coerceIn(0f, 0.12f)
         val vRad = state.opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
         val twoVDeg = (vRad * 2f * RAD_TO_DEG).coerceIn(0f, 90f)
         val sign = if (state.opticSign >= 0f) 1f else -1f
-        val cutTiltDeg = abs(state.cutTiltRad * RAD_TO_DEG).coerceIn(0f, 35f)
         val absRho = abs(state.opticalActivityRad)
         val isRest = state.lines.isEmpty() || state.overallIntensity < 0.25f
         return classifySystemCore(
@@ -314,48 +366,85 @@ internal object CrystalReverseEngineer {
             twoVDeg = twoVDeg,
             dn = dn,
             sign = sign,
-            cutTiltDeg = cutTiltDeg,
             absRho = absRho
         )
     }
 
+    /**
+     * Intrinsic crystal symmetry classification from optical indicatrix properties ONLY.
+     * `cutTilt` describes how the plate is sliced, NEVER what the crystal is, so inversions
+     * never alter crystal identity.
+     */
     private fun classifySystemCore(
         isRest: Boolean,
         twoVDeg: Float,
         dn: Float,
         sign: Float,
-        cutTiltDeg: Float,
         absRho: Float
     ): CrystalSystem = when {
-        // 1. Isometric (48 ops): rest or ultra-low-strain open tonic power dyad / unison
-        isRest || (twoVDeg < 2.0f && dn <= 0.016f && absRho < 0.06f && cutTiltDeg < 6f) ->
+        // 1. Isometric (48 ops): silence / isotropic zero birefringence (zero rings in 2D)
+        isRest || dn <= 0.002f ->
             CrystalSystem.ISOMETRIC
 
-        // 2. Trigonal Chiral (32 R/L): near-uniaxial Airy spiral gyrotropy (vi, iii, Isus, Imaj7, expressive triad melody)
-        twoVDeg <= 10.0f && absRho >= 0.14f ->
+        // 2. Trigonal Chiral (32 R/L): uniaxial with nonzero optical rotation (melody spiral on tonic)
+        twoVDeg < 5.0f && absRho >= 0.10f ->
             CrystalSystem.TRIGONAL
 
-        // 3. Tetragonal (4/mmm): uniaxial positive non-chiral (Major / Lydian / Mixolydian Tonic)
-        twoVDeg <= 10.0f && sign >= 0f ->
+        // 3. Tetragonal (4/mmm): uniaxial positive non-chiral (Major tonic I / thirdless I5)
+        twoVDeg < 5.0f && sign >= 0f ->
             CrystalSystem.TETRAGONAL
 
-        // 4. Hexagonal (6/mmm or 3̄m Calcite): uniaxial negative non-chiral (Minor / Dorian / Phrygian Tonic)
-        twoVDeg <= 10.0f && sign < 0f ->
+        // 4. Hexagonal (6/mmm): uniaxial negative non-chiral (Minor tonic i)
+        twoVDeg < 5.0f && sign < 0f ->
             CrystalSystem.HEXAGONAL
 
-        // 5. Triclinic (1̄ / 1): doubly-oblique extreme asymmetry (dim7, Locrian i°, aug, altered/tritone-sub, steep inv)
-        twoVDeg >= 52.0f ||
-            (twoVDeg >= 44.0f && cutTiltDeg >= 16.0f) ||
-            (dn >= 0.050f && cutTiltDeg >= 13.0f) ->
+        // 5. Triclinic (1̄ / 1): extreme biaxial tension (dim7, ø7, augmented, Locrian i°, altered)
+        twoVDeg >= 52.0f ->
             CrystalSystem.TRICLINIC
 
-        // 6. Monoclinic (2/m or 2): single-axis oblique biaxial (Dominant V/V7, vii°, borrowed, applied, inverted biaxial)
-        twoVDeg >= 38.0f || cutTiltDeg >= 9.0f || absRho >= 0.30f ->
+        // 6. Monoclinic (2/m): dominant / leading-tone tension (V, V7, vii°, V/x, Phrygian bII)
+        twoVDeg >= 38.0f ->
             CrystalSystem.MONOCLINIC
 
-        // 7. Orthorhombic (mmm): upright symmetric biaxial (Subdominant / Predominant IV, iv, ii, bVII)
+        // 7. Orthorhombic (mmm): moderate biaxial (iii/vi/sus at ~16 deg, ii/IV/bVII at ~30 deg)
         else ->
             CrystalSystem.ORTHORHOMBIC
+    }
+
+    /**
+     * Sign-accurate real-world mineral species matching on `(system, opticSign, 2V tier, thirdlessDyad)`:
+     * every mineral matches BOTH its real crystallographic system and real optical sign (+ / −).
+     */
+    internal fun mineralForSpec(
+        system: CrystalSystem,
+        opticSign: Float,
+        twoVDeg: Float = 0f,
+        chirality: Float = 0f,
+        isThirdlessDyad: Boolean = false
+    ): MineralSpecimenProfile = when (system) {
+        CrystalSystem.ISOMETRIC ->
+            if (opticSign < 0f) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
+
+        CrystalSystem.TETRAGONAL ->
+            if (isThirdlessDyad) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
+
+        CrystalSystem.HEXAGONAL ->
+            MINERAL_EMERALD
+
+        CrystalSystem.TRIGONAL ->
+            if (chirality < -0.02f) MINERAL_AMETHYST else MINERAL_CITRINE
+
+        CrystalSystem.ORTHORHOMBIC -> when {
+            opticSign < 0f -> MINERAL_ARAGONITE
+            twoVDeg < 22f -> MINERAL_TANZANITE
+            else -> MINERAL_IMPERIAL_TOPAZ
+        }
+
+        CrystalSystem.MONOCLINIC ->
+            if (opticSign < 0f) MINERAL_MALACHITE else MINERAL_AZURITE
+
+        CrystalSystem.TRICLINIC ->
+            if (opticSign < 0f) MINERAL_KYANITE else MINERAL_RHODONITE
     }
 
     private fun invertCore(
@@ -368,18 +457,18 @@ internal object CrystalReverseEngineer {
         overallIntensity: Float,
         lines: List<ConoscopicSpectralLine>,
         out: ReverseEngineeredCrystal,
-        targetLockState: ConoscopicOpticalState? = null
+        targetLockState: ConoscopicOpticalState? = null,
+        forwardSpec: HarmonicCrystalSpec? = null
     ): ReverseEngineeredCrystal {
-        val dn = birefringenceRaw.coerceIn(0.001f, 0.12f)
+        val dn = birefringenceRaw.coerceIn(0f, 0.12f)
         val vRad = opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
         val twoVDeg = (vRad * 2f * RAD_TO_DEG).coerceIn(0f, 90f)
         val sign = if (opticSignRaw >= 0f) 1f else -1f
-        val cutTiltDeg = abs(cutTiltRad * RAD_TO_DEG).coerceIn(0f, 35f)
         val absRho = abs(opticalActivityRad)
         val chirality = (opticalActivityRad / 0.85f).coerceIn(-1f, 1f)
         val isRest = lines.isEmpty() || overallIntensity < 0.25f
 
-        // 1. Exact Optical Indicatrix Inversion: nAlpha <= nBeta <= nGamma
+        // 1. Exact Optical Indicatrix: nAlpha <= nBeta <= nGamma (strictly isotropic nAlpha == nGamma when dn == 0)
         val nAvg = (1.52f + 3.2f * dn).coerceIn(1.50f, 1.92f)
         val nAlpha = nAvg - 0.5f * dn
         val nGamma = nAvg + 0.5f * dn
@@ -391,50 +480,58 @@ internal object CrystalReverseEngineer {
             (nGamma - dn * sin2V).coerceIn(nAlpha, nGamma)
         }
 
-        // 2. Classify Crystal System via Neumann's Principle (locked to settled target during spring glides)
+        // 2. Authoritative Crystal System & Mineral (from forwardSpec when present; pure optical fallback otherwise)
         val lockDn: Float
         val lockTwoVDeg: Float
         val lockSign: Float
         val lockAbsRho: Float
         val lockChirality: Float
-        val lockLines: List<ConoscopicSpectralLine>
         val system: CrystalSystem
-        if (targetLockState != null) {
-            lockDn = targetLockState.birefringence.coerceIn(0.001f, 0.12f)
+        val mineral: MineralSpecimenProfile
+
+        if (forwardSpec != null) {
+            system = forwardSpec.system
+            lockDn = forwardSpec.birefringence.coerceIn(0f, 0.12f)
+            lockTwoVDeg = (forwardSpec.opticHalfAngleDeg * 2f).coerceIn(0f, 90f)
+            lockSign = if (forwardSpec.opticSign >= 0f) 1f else -1f
+            lockAbsRho = abs(forwardSpec.opticalActivityRad)
+            lockChirality = (forwardSpec.opticalActivityRad / 0.85f).coerceIn(-1f, 1f)
+            mineral = forwardSpec.mineral
+        } else if (targetLockState != null) {
+            lockDn = targetLockState.birefringence.coerceIn(0f, 0.12f)
             val lockVRad = targetLockState.opticHalfAngleRad.coerceIn(0f, (PI / 4.0).toFloat())
             lockTwoVDeg = (lockVRad * 2f * RAD_TO_DEG).coerceIn(0f, 90f)
             lockSign = if (targetLockState.opticSign >= 0f) 1f else -1f
-            val lockTiltDeg = abs(targetLockState.cutTiltRad * RAD_TO_DEG).coerceIn(0f, 35f)
             lockAbsRho = abs(targetLockState.opticalActivityRad)
             lockChirality = (targetLockState.opticalActivityRad / 0.85f).coerceIn(-1f, 1f)
-            lockLines = targetLockState.lines
+            val lockLines = targetLockState.lines
             val lockRest = lockLines.isEmpty() || targetLockState.overallIntensity < 0.25f
             system = classifySystemCore(
                 isRest = lockRest,
                 twoVDeg = lockTwoVDeg,
                 dn = lockDn,
                 sign = lockSign,
-                cutTiltDeg = lockTiltDeg,
                 absRho = lockAbsRho
             )
+            mineral = matchMineral(system, lockSign, lockChirality, lockDn, lockTwoVDeg, lockLines)
         } else {
             lockDn = dn
             lockTwoVDeg = twoVDeg
             lockSign = sign
             lockAbsRho = absRho
             lockChirality = chirality
-            lockLines = lines
             system = classifySystemCore(
                 isRest = isRest,
                 twoVDeg = twoVDeg,
                 dn = dn,
                 sign = sign,
-                cutTiltDeg = cutTiltDeg,
                 absRho = absRho
             )
+            mineral = matchMineral(system, sign, chirality, dn, twoVDeg, lines)
         }
 
-        val isCalciteHabit = system == CrystalSystem.HEXAGONAL && lockDn >= 0.033f
+        val isCalciteHabit = system == CrystalSystem.HEXAGONAL &&
+            (lockDn >= 0.050f || (forwardSpec != null && forwardSpec.plateThicknessScale >= 1.25f))
         val pointGroup = when (system) {
             CrystalSystem.ISOMETRIC -> "m3̄m"
             CrystalSystem.TETRAGONAL -> "4/mmm"
@@ -455,9 +552,10 @@ internal object CrystalReverseEngineer {
             CrystalSystem.TRICLINIC -> "Skewed Triclinic Blade"
         }
 
-        // 3. Synthesize Bravais Unit Cell Parameters (a, b, c; alpha, beta, gamma)
-        val breathScale = thicknessScale.coerceIn(0.75f, 1.40f)
-        val cRatio = (1.18f + dn * 12.0f * breathScale).coerceIn(1.08f, 2.05f)
+        // 3. Bravais Unit Cell Parameters (a, b, c; alpha, beta, gamma)
+        // Extensions scale plate thickness -> taller crystal c-axis; intrinsic angles do NOT depend on cutTilt
+        val plateScale = thicknessScale.coerceIn(0.60f, 2.10f)
+        val cRatio = (1.16f + (plateScale - 0.67f) * 0.42f + dn * 4.5f).coerceIn(1.12f, 2.05f)
         val bRatio = (1.0f - (twoVDeg / 90f) * 0.28f).coerceIn(0.68f, 1.0f)
 
         val cellA = 1.0f
@@ -490,28 +588,18 @@ internal object CrystalReverseEngineer {
             CrystalSystem.MONOCLINIC -> {
                 cellB = bRatio; cellC = cRatio
                 alphaDeg = 90f
-                betaDeg = (98f + cutTiltDeg * 0.85f).coerceIn(96f, 122f)
+                betaDeg = (102f + (twoVDeg - 38f).coerceAtLeast(0f) * 0.65f).coerceIn(100f, 118f)
                 gammaDeg = 90f
             }
 
             CrystalSystem.TRICLINIC -> {
                 cellB = (bRatio * 0.90f).coerceIn(0.62f, 0.94f)
-                cellC = (cRatio * 1.10f).coerceIn(1.25f, 2.15f)
-                alphaDeg = (90f - 6f - cutTiltDeg * 0.40f).coerceIn(70f, 86f)
-                betaDeg = (98f + cutTiltDeg * 0.90f).coerceIn(98f, 124f)
-                gammaDeg = (90f + sign * (5f + cutTiltDeg * 0.35f)).coerceIn(74f, 108f)
+                cellC = (cRatio * 1.08f).coerceIn(1.25f, 2.15f)
+                alphaDeg = 78f
+                betaDeg = (108f + (twoVDeg - 52f).coerceAtLeast(0f) * 0.65f).coerceIn(106f, 122f)
+                gammaDeg = (90f + lockSign * 10f).coerceIn(76f, 104f)
             }
         }
-
-        // 4. Match real-world mineral specimen using intrinsic crystallography + scheme-invariant frequency
-        val mineral = matchMineral(
-            system = system,
-            opticSign = lockSign,
-            chirality = lockChirality,
-            dn = lockDn,
-            twoVDeg = lockTwoVDeg,
-            lines = lockLines
-        )
 
         out.system = system
         out.pointGroup = pointGroup
@@ -525,6 +613,8 @@ internal object CrystalReverseEngineer {
         out.opticSign = sign
         out.birefringence = dn
         out.chirality = lockChirality
+        out.cutTiltRad = cutTiltRad
+        out.plateThicknessScale = plateScale
         out.lattice = CrystalLatticeParameters(cellA, cellB, cellC, alphaDeg, betaDeg, gammaDeg)
         out.mineral = mineral
 
@@ -555,10 +645,10 @@ internal object CrystalReverseEngineer {
             else -> 1f
         },
         chirality = 0f,
-        dn = 0.024f,
+        dn = CONOSCOPIC_BASE_BIREFRINGENCE,
         twoVDeg = when (system) {
-            CrystalSystem.MONOCLINIC -> 42f
-            CrystalSystem.TRICLINIC -> 56f
+            CrystalSystem.MONOCLINIC -> 46f
+            CrystalSystem.TRICLINIC -> 58f
             CrystalSystem.ORTHORHOMBIC -> 30f
             else -> 0f
         },
@@ -576,7 +666,6 @@ internal object CrystalReverseEngineer {
         var rSum = 0f
         var gSum = 0f
         var bSum = 0f
-        var freqSum = 0f
         var wSum = 0f
         var allSodiumLike = lines.isNotEmpty()
         for (line in lines) {
@@ -584,29 +673,21 @@ internal object CrystalReverseEngineer {
             rSum += line.linearR * w
             gSum += line.linearG * w
             bSum += line.linearB * w
-            freqSum += line.opticalFrequencyTHz * w
             wSum += w
             if (!(line.linearR > 0.70f && line.linearG > 0.30f && line.linearB < 0.22f)) {
                 allSodiumLike = false
             }
         }
         val r = if (wSum > 0f) rSum / wSum else 1f
-        val g = if (wSum > 0f) gSum / wSum else 0.5f
         val b = if (wSum > 0f) bSum / wSum else 0.2f
-        val meanFreqTHz = if (wSum > 0f) freqSum / wSum else CONOSCOPIC_TONIC_ANCHOR_THZ
-
-        // Ignore monochrome UI color palettes (e.g. Sodium 589nm amber) so all 16 minerals stay reachable
-        val rgbCool = !allSodiumLike && wSum > 0f && b > r * 0.96f
-        val rgbGreenMid = !allSodiumLike && wSum > 0f && !rgbCool && g > r * 0.88f && g > b * 1.10f
-
-        val singleLineCool = lines.size == 1 && rgbCool
+        val singleLineCool = !allSodiumLike && lines.size == 1 && b > r * 0.96f
 
         return when (system) {
             CrystalSystem.ISOMETRIC ->
-                if (opticSign < 0f || singleLineCool || meanFreqTHz >= 575f) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
+                if (opticSign < 0f || singleLineCool) MINERAL_FLUORITE else MINERAL_PYROPE_GARNET
 
             CrystalSystem.TETRAGONAL ->
-                if (dn < 0.021f || singleLineCool || meanFreqTHz >= 590f) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
+                if (dn < 0.021f || singleLineCool) MINERAL_APOPHYLLITE else MINERAL_ZIRCON
 
             CrystalSystem.TRIGONAL ->
                 if (chirality < -0.02f || (abs(chirality) <= 0.02f && (singleLineCool || opticSign < 0f))) {
@@ -615,20 +696,16 @@ internal object CrystalReverseEngineer {
                     MINERAL_CITRINE
                 }
 
-            CrystalSystem.HEXAGONAL -> when {
-                dn >= 0.033f || dn <= 0.0213f || singleLineCool || meanFreqTHz >= 595f -> MINERAL_AQUAMARINE
-                dn >= 0.0235f -> MINERAL_RUBY
-                else -> MINERAL_EMERALD
-            }
+            CrystalSystem.HEXAGONAL -> MINERAL_EMERALD
 
             CrystalSystem.ORTHORHOMBIC -> when {
-                opticSign < 0f || singleLineCool -> MINERAL_TANZANITE
-                rgbGreenMid || meanFreqTHz >= 555f -> MINERAL_PERIDOT
+                opticSign < 0f -> MINERAL_ARAGONITE
+                twoVDeg < 22f -> MINERAL_TANZANITE
                 else -> MINERAL_IMPERIAL_TOPAZ
             }
 
             CrystalSystem.MONOCLINIC ->
-                if (opticSign < 0f || twoVDeg >= 45f || singleLineCool) MINERAL_AZURITE else MINERAL_KUNZITE
+                if (opticSign < 0f) MINERAL_MALACHITE else MINERAL_AZURITE
 
             CrystalSystem.TRICLINIC ->
                 if (opticSign < 0f || singleLineCool) MINERAL_KYANITE else MINERAL_RHODONITE

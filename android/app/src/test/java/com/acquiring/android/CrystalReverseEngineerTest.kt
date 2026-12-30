@@ -185,13 +185,13 @@ class CrystalReverseEngineerTest {
         assertEquals(90f, ort.lattice.betaDeg, 0.01f)
         assertTrue(ort.lattice.b < ort.lattice.a && ort.lattice.c > ort.lattice.a)
 
-        // 6. Monoclinic (Wide biaxial / inverted: V7 / 1st inversion)
+        // 6. Monoclinic (Wide biaxial 2V = 48 deg, independent of cutTilt)
         val mon = CrystalReverseEngineer.invert(
             ConoscopicOpticalState(
-                opticHalfAngleRad = 22f * degToRad,
+                opticHalfAngleRad = 24f * degToRad,
                 opticSign = 1f,
-                birefringence = 0.038f,
-                cutTiltRad = 12f * degToRad,
+                birefringence = 0.036f,
+                cutTiltRad = 0f,
                 lines = listOf(coolLine())
             )
         )
@@ -200,13 +200,13 @@ class CrystalReverseEngineerTest {
         assertEquals(90f, mon.lattice.alphaDeg, 0.01f)
         assertEquals(90f, mon.lattice.gammaDeg, 0.01f)
 
-        // 7. Triclinic (Extreme biaxial + steep tilt: 3rd-inv altered 9th/13th)
+        // 7. Triclinic (Extreme biaxial 2V = 60 deg, independent of cutTilt)
         val trc = CrystalReverseEngineer.invert(
             ConoscopicOpticalState(
-                opticHalfAngleRad = 26f * degToRad,
+                opticHalfAngleRad = 30f * degToRad,
                 opticSign = -1f,
-                birefringence = 0.060f,
-                cutTiltRad = 22f * degToRad,
+                birefringence = 0.036f,
+                cutTiltRad = 0f,
                 lines = listOf(coolLine())
             )
         )
@@ -220,13 +220,13 @@ class CrystalReverseEngineerTest {
     fun allSevenSystemsProduceValidUnitMillerPlanesAndRenderLitFacetedPixels() {
         val degToRad = (PI / 180.0).toFloat()
         val states = listOf(
-            ConoscopicOpticalState(overallIntensity = 0.8f, birefringence = 0.014f, lines = listOf(warmLine())), // Isometric
-            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = 1f, birefringence = 0.024f, lines = listOf(warmLine())), // Tetragonal
-            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = 1f, opticalActivityRad = 0.45f, lines = listOf(warmLine())), // Trigonal
-            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = -1f, birefringence = 0.024f, lines = listOf(coolLine())), // Hexagonal
-            ConoscopicOpticalState(opticHalfAngleRad = 12f * degToRad, opticSign = 1f, lines = listOf(warmLine())), // Orthorhombic
-            ConoscopicOpticalState(opticHalfAngleRad = 22f * degToRad, cutTiltRad = 12f * degToRad, lines = listOf(coolLine())), // Monoclinic
-            ConoscopicOpticalState(opticHalfAngleRad = 26f * degToRad, cutTiltRad = 22f * degToRad, birefringence = 0.058f, lines = listOf(coolLine())) // Triclinic
+            ConoscopicOpticalState(overallIntensity = 0.8f, birefringence = 0f, lines = listOf(warmLine())), // Isometric
+            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = 1f, birefringence = 0.036f, lines = listOf(warmLine())), // Tetragonal
+            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = 1f, birefringence = 0.036f, opticalActivityRad = 0.45f, lines = listOf(warmLine())), // Trigonal
+            ConoscopicOpticalState(opticHalfAngleRad = 0f, opticSign = -1f, birefringence = 0.036f, lines = listOf(coolLine())), // Hexagonal
+            ConoscopicOpticalState(opticHalfAngleRad = 15f * degToRad, opticSign = 1f, birefringence = 0.036f, lines = listOf(warmLine())), // Orthorhombic
+            ConoscopicOpticalState(opticHalfAngleRad = 24f * degToRad, opticSign = 1f, birefringence = 0.036f, lines = listOf(coolLine())), // Monoclinic
+            ConoscopicOpticalState(opticHalfAngleRad = 30f * degToRad, opticSign = -1f, birefringence = 0.036f, lines = listOf(coolLine())) // Triclinic
         )
 
         val renderer = CrystalSoftwareRenderer(gridSize = 48)
@@ -260,18 +260,45 @@ class CrystalReverseEngineerTest {
 
     @Test
     fun mineralCatalogCoversAllSevenSystemsAndZeroAllocMutableInversionMatchesAllocatingInvert() {
-        assertEquals(16, CrystalReverseEngineer.ALL_MINERALS.size)
+        assertEquals(18, CrystalReverseEngineer.ALL_MINERALS.size)
         for (mineral in CrystalReverseEngineer.ALL_MINERALS) {
             assertTrue(mineral.name.isNotBlank())
             assertTrue(mineral.formula.isNotBlank())
             assertTrue("Drawable res ID must be non-zero for ${mineral.name}", mineral.drawableResId != 0)
         }
 
-        // Authentic mineral matches: cool monoclinic V7 -> Azurite; cool triclinic -> Kyanite; warm tetragonal -> Zircon
-        assertEquals("Azurite", CrystalReverseEngineer.matchMineral(CrystalSystem.MONOCLINIC, listOf(coolLine())).name)
-        assertEquals("Kyanite", CrystalReverseEngineer.matchMineral(CrystalSystem.TRICLINIC, listOf(coolLine())).name)
-        assertEquals("Hyacinth Zircon", CrystalReverseEngineer.matchMineral(CrystalSystem.TETRAGONAL, listOf(warmLine())).name)
-        assertEquals("Imperial Topaz", CrystalReverseEngineer.matchMineral(CrystalSystem.ORTHORHOMBIC, listOf(warmLine())).name)
+        // Authentic sign-accurate mineral matches (including Aragonite (-) and Malachite (-))
+        assertEquals("Azurite", CrystalReverseEngineer.matchMineral(CrystalSystem.MONOCLINIC, +1f, 0f, 0.036f, 48f, listOf(coolLine())).name)
+        assertEquals("Malachite", CrystalReverseEngineer.matchMineral(CrystalSystem.MONOCLINIC, -1f, 0f, 0.036f, 48f, listOf(coolLine())).name)
+        assertEquals("Imperial Topaz", CrystalReverseEngineer.matchMineral(CrystalSystem.ORTHORHOMBIC, +1f, 0f, 0.036f, 30f, listOf(warmLine())).name)
+        assertEquals("Aragonite", CrystalReverseEngineer.matchMineral(CrystalSystem.ORTHORHOMBIC, -1f, 0f, 0.036f, 30f, listOf(coolLine())).name)
+        assertEquals("Rhodonite", CrystalReverseEngineer.matchMineral(CrystalSystem.TRICLINIC, +1f, 0f, 0.036f, 60f, listOf(warmLine())).name)
+        assertEquals("Kyanite", CrystalReverseEngineer.matchMineral(CrystalSystem.TRICLINIC, -1f, 0f, 0.036f, 60f, listOf(coolLine())).name)
+        assertEquals("Hyacinth Zircon", CrystalReverseEngineer.matchMineral(CrystalSystem.TETRAGONAL, +1f, 0f, 0.036f, 0f, listOf(warmLine())).name)
+
+        // Stage orientation is strictly orthonormal with zero free spin across different timestamps
+        val buffersA = CrystalUniformBuffers()
+        val buffersB = CrystalUniformBuffers()
+        val stageState = ConoscopicOpticalState(
+            stageAngleRad = (60.0 * PI / 180.0).toFloat(),
+            viewRotationRad = (15.0 * PI / 180.0).toFloat(),
+            opticHalfAngleRad = (24.0 * PI / 180.0).toFloat(),
+            birefringence = CONOSCOPIC_BASE_BIREFRINGENCE,
+            lines = listOf(coolLine())
+        )
+        buffersA.fillFromState(stageState, nowNanos = 1_000_000_000L, isPlaying = true)
+        buffersB.fillFromState(stageState, nowNanos = 9_500_000_000L, isPlaying = true)
+        for (i in 0 until 9) {
+            assertEquals("Zero free spin: orientation must be time-invariant", buffersA.rotCrystalToWorld[i], buffersB.rotCrystalToWorld[i], 1e-6f)
+        }
+        // R * R^T == I
+        val r = buffersA.rotCrystalToWorld
+        for (row in 0 until 3) {
+            for (col in 0 until 3) {
+                val dot = r[row * 3] * r[col * 3] + r[row * 3 + 1] * r[col * 3 + 1] + r[row * 3 + 2] * r[col * 3 + 2]
+                assertEquals(if (row == col) 1f else 0f, dot, 1e-5f)
+            }
+        }
 
         // Zero-allocation mutable inversion matches immutable inversion identically
         val state = ConoscopicOpticalState(
@@ -364,21 +391,25 @@ class CrystalReverseEngineerTest {
     }
 
     @Test
-    fun functionalHarmonyAndModesMapCleanlyAcrossAllSevenSystemsAndCalcite() {
+    fun functionalHarmonyAndModesMapCleanlyAcrossSignAccurateMineralsAndInversionPreservesSystem() {
         val majorData = ConoscopicHarmonicMapper.buildSectionData(
             testSection(
                 "C", "major",
                 listOf(
-                    testChordJson(root = 1, beat = 1.0, omits = listOf(3)), // I5 power dyad -> Isometric
-                    testChordJson(root = 1, beat = 5.0), // I -> Tetragonal Zircon
-                    testChordJson(root = 3, beat = 9.0), // iii -> Trigonal (R) Citrine
-                    testChordJson(root = 6, beat = 13.0), // vi -> Trigonal (L) Amethyst
-                    testChordJson(root = 4, beat = 17.0), // IV -> Orthorhombic Imperial Topaz
-                    testChordJson(root = 2, beat = 21.0), // ii -> Orthorhombic Tanzanite
-                    testChordJson(root = 5, beat = 25.0), // V -> Monoclinic Kunzite
-                    testChordJson(root = 5, beat = 29.0, type = 7), // V7 -> Monoclinic Azurite
-                    testChordJson(root = 7, beat = 33.0, type = 7), // viiø7 -> Triclinic Kyanite
-                    testChordJson(root = 5, beat = 37.0, type = 7, alterations = listOf("b9")) // V7b9 -> Triclinic Rhodonite
+                    testChordJson(root = 1, beat = 1.0, omits = listOf(3)), // I5 -> Tetragonal Apophyllite (with rings!)
+                    testChordJson(root = 1, beat = 5.0), // I -> Tetragonal Hyacinth Zircon (+)
+                    testChordJson(root = 3, beat = 9.0), // iii -> Orthorhombic Aragonite (-) at 16 deg
+                    testChordJson(root = 6, beat = 13.0), // vi -> Orthorhombic Aragonite (-) at 16 deg
+                    testChordJson(root = 4, beat = 17.0, inversion = 0), // IV -> Orthorhombic Imperial Topaz (+)
+                    testChordJson(root = 4, beat = 21.0, inversion = 1), // IV6 -> STILL Orthorhombic Imperial Topaz (+)
+                    testChordJson(root = 4, beat = 25.0, inversion = 2), // IV64 -> STILL Orthorhombic Imperial Topaz (+)
+                    testChordJson(root = 2, beat = 29.0), // ii -> Orthorhombic Aragonite (-)
+                    testChordJson(root = 5, beat = 33.0), // V -> Monoclinic Azurite (+)
+                    testChordJson(root = 5, beat = 37.0, type = 7), // V7 -> Monoclinic Azurite (+)
+                    testChordJson(root = 7, beat = 41.0), // vii° -> Monoclinic Malachite (-)
+                    testChordJson(root = 5, beat = 45.0, type = 7, alterations = listOf("b9")), // V7b9 -> Triclinic Rhodonite (+)
+                    testChordJson(root = 1, beat = 49.0, suspensions = listOf(4)), // Isus4 -> Orthorhombic Tanzanite (+)
+                    testChordJson(root = 1, beat = 53.0, isRest = true) // Rest -> Isometric Pyrope Garnet (zero rings)
                 )
             ),
             emptyList()
@@ -389,45 +420,71 @@ class CrystalReverseEngineerTest {
         val ciii = chordCrystalAt(majorData, 9.5)
         val cvi = chordCrystalAt(majorData, 13.5)
         val cIV = chordCrystalAt(majorData, 17.5)
-        val cii = chordCrystalAt(majorData, 21.5)
-        val cV = chordCrystalAt(majorData, 25.5)
-        val cV7 = chordCrystalAt(majorData, 29.5)
-        val cvii7 = chordCrystalAt(majorData, 33.5)
-        val cV7b9 = chordCrystalAt(majorData, 37.5)
+        val cIV6 = chordCrystalAt(majorData, 21.5)
+        val cIV64 = chordCrystalAt(majorData, 25.5)
+        val cii = chordCrystalAt(majorData, 29.5)
+        val cV = chordCrystalAt(majorData, 33.5)
+        val cV7 = chordCrystalAt(majorData, 37.5)
+        val cvii = chordCrystalAt(majorData, 41.5)
+        val cV7b9 = chordCrystalAt(majorData, 45.5)
+        val cIsus = chordCrystalAt(majorData, 49.5)
+        val cRest = chordCrystalAt(majorData, 53.5)
 
-        assertEquals(CrystalSystem.ISOMETRIC, cI5.system)
-        assertEquals("Pyrope Garnet", cI5.mineral.name)
+        // I5 power chord is Tetragonal Apophyllite with real birefringence (matching its rings)
+        assertEquals(CrystalSystem.TETRAGONAL, cI5.system)
+        assertEquals("Apophyllite", cI5.mineral.name)
+        assertTrue("I5 must have nonzero birefringence matching its rings", cI5.nGamma - cI5.nAlpha > 0.01f)
+
+        // Rest is Isometric Pyrope Garnet with zero birefringence (zero rings)
+        assertEquals(CrystalSystem.ISOMETRIC, cRest.system)
+        assertEquals("Pyrope Garnet", cRest.mineral.name)
+        assertEquals(0f, cRest.nGamma - cRest.nAlpha, 1e-4f)
+
         assertEquals(CrystalSystem.TETRAGONAL, cI.system)
         assertEquals("Hyacinth Zircon", cI.mineral.name)
-        assertEquals(CrystalSystem.TRIGONAL, ciii.system)
-        assertEquals("32 (R)", ciii.pointGroup)
-        assertEquals("Citrine Quartz", ciii.mineral.name)
-        assertEquals(CrystalSystem.TRIGONAL, cvi.system)
-        assertEquals("32 (L)", cvi.pointGroup)
-        assertEquals("Amethyst Quartz", cvi.mineral.name)
+
+        // iii & vi: Orthorhombic Aragonite (-) at 16 deg; Isus4: Orthorhombic Tanzanite (+) at 16 deg
+        assertEquals(CrystalSystem.ORTHORHOMBIC, ciii.system)
+        assertEquals("Aragonite", ciii.mineral.name)
+        assertEquals(16f, ciii.opticAxialAngle2VDeg, 0.5f)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cvi.system)
+        assertEquals("Aragonite", cvi.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cIsus.system)
+        assertEquals("Tanzanite", cIsus.mineral.name)
+
+        // CRITICAL AUDIT FIX: Inversion tilts the Cut Plate ONLY — IV, IV6, IV64 stay Orthorhombic Imperial Topaz!
         assertEquals(CrystalSystem.ORTHORHOMBIC, cIV.system)
         assertEquals("Imperial Topaz", cIV.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cIV6.system)
+        assertEquals("Imperial Topaz", cIV6.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cIV64.system)
+        assertEquals("Imperial Topaz", cIV64.mineral.name)
+        assertTrue("Inversion must tilt Cut Plate monotonically", cIV.cutTiltRad < cIV6.cutTiltRad && cIV6.cutTiltRad < cIV64.cutTiltRad)
+
+        // Sign-accurate Predominant / Dominant / Altered minerals
         assertEquals(CrystalSystem.ORTHORHOMBIC, cii.system)
-        assertEquals("Tanzanite", cii.mineral.name)
+        assertEquals("Aragonite", cii.mineral.name)
+        assertEquals(-1f, cii.opticSign, 1e-4f)
         assertEquals(CrystalSystem.MONOCLINIC, cV.system)
-        assertEquals("Kunzite", cV.mineral.name)
+        assertEquals("Azurite", cV.mineral.name)
         assertEquals(CrystalSystem.MONOCLINIC, cV7.system)
         assertEquals("Azurite", cV7.mineral.name)
-        assertEquals(CrystalSystem.TRICLINIC, cvii7.system)
-        assertEquals("Kyanite", cvii7.mineral.name)
+        assertEquals(CrystalSystem.MONOCLINIC, cvii.system)
+        assertEquals("Malachite", cvii.mineral.name)
+        assertEquals(-1f, cvii.opticSign, 1e-4f)
         assertEquals(CrystalSystem.TRICLINIC, cV7b9.system)
         assertEquals("Rhodonite", cV7b9.mineral.name)
 
-        // Minor key: i -> Hexagonal Emerald; i7 -> Hexagonal Calcite 3̄m; III -> Trigonal (R); VI -> Trigonal (L)
+        // Minor key: i -> Hexagonal Emerald; i7 -> Hexagonal Calcite 3̄m; III/VI -> Orthorhombic Tanzanite (+)
         val minorData = ConoscopicHarmonicMapper.buildSectionData(
             testSection(
                 "A", "minor",
                 listOf(
                     testChordJson(root = 1, beat = 1.0), // i -> Hexagonal 6/mmm Emerald
                     testChordJson(root = 1, beat = 5.0, type = 7), // i7 -> Hexagonal 3̄m Calcite Rhombohedron
-                    testChordJson(root = 3, beat = 9.0), // III -> Trigonal (R) Citrine
-                    testChordJson(root = 6, beat = 13.0), // VI -> Trigonal (L) Amethyst
-                    testChordJson(root = 7, beat = 17.0) // VII (bVII) -> Orthorhombic Peridot
+                    testChordJson(root = 3, beat = 9.0), // III -> Orthorhombic Tanzanite (+)
+                    testChordJson(root = 6, beat = 13.0), // VI -> Orthorhombic Tanzanite (+)
+                    testChordJson(root = 7, beat = 17.0) // VII (bVII) -> Orthorhombic Peridot (+)
                 )
             ),
             emptyList()
@@ -444,20 +501,22 @@ class CrystalReverseEngineerTest {
         assertEquals(CrystalSystem.HEXAGONAL, ci7.system)
         assertEquals("3̄m", ci7.pointGroup)
         assertEquals("Calcite Rhombohedron", ci7.habitName)
-        assertEquals(CrystalSystem.TRIGONAL, cIII.system)
-        assertEquals("32 (R)", cIII.pointGroup)
-        assertEquals(CrystalSystem.TRIGONAL, cVI.system)
-        assertEquals("32 (L)", cVI.pointGroup)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cIII.system)
+        assertEquals("Tanzanite", cIII.mineral.name)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, cVI.system)
+        assertEquals("Tanzanite", cVI.mineral.name)
         assertEquals(CrystalSystem.ORTHORHOMBIC, cbVII.system)
-        assertEquals("Peridot", cbVII.mineral.name)
+        assertEquals("Imperial Topaz", cbVII.mineral.name)
 
-        // Modal character: Harmonic Minor i -> Ruby; Phrygian bII -> Monoclinic; Locrian i° -> Triclinic Kyanite
+        // Modal character: Harmonic Minor i -> Emerald Beryl (uniaxial -), III+ -> Triclinic Rhodonite; Phrygian bII -> Monoclinic; Locrian i° -> Triclinic Kyanite
         val hMinData = ConoscopicHarmonicMapper.buildSectionData(
             testSection("A", "harmonicMinor", listOf(testChordJson(root = 1, beat = 1.0), testChordJson(root = 3, beat = 5.0))),
             emptyList()
         )
-        assertEquals("Ruby Corundum", chordCrystalAt(hMinData, 1.5).mineral.name)
+        assertEquals(CrystalSystem.HEXAGONAL, chordCrystalAt(hMinData, 1.5).system)
+        assertEquals("Emerald Beryl", chordCrystalAt(hMinData, 1.5).mineral.name)
         assertEquals(CrystalSystem.TRICLINIC, chordCrystalAt(hMinData, 5.5).system) // III+ augmented
+        assertEquals("Rhodonite", chordCrystalAt(hMinData, 5.5).mineral.name)
 
         val phrData = ConoscopicHarmonicMapper.buildSectionData(
             testSection("E", "phrygian", listOf(testChordJson(root = 2, beat = 1.0))),
@@ -481,12 +540,12 @@ class CrystalReverseEngineerTest {
                 "C", "major",
                 listOf(
                     testChordJson(root = 1, beat = 1.0), // I -> Zircon
-                    testChordJson(root = 6, beat = 5.0), // vi -> Amethyst
-                    testChordJson(root = 4, beat = 9.0), // IV -> Topaz
-                    testChordJson(root = 2, beat = 13.0), // ii -> Tanzanite
-                    testChordJson(root = 5, beat = 17.0), // V -> Kunzite
-                    testChordJson(root = 5, beat = 21.0, type = 7), // V7 -> Azurite
-                    testChordJson(root = 7, beat = 25.0, type = 7) // viiø7 -> Kyanite
+                    testChordJson(root = 1, beat = 5.0, suspensions = listOf(4)), // Isus4 -> Tanzanite
+                    testChordJson(root = 4, beat = 9.0), // IV -> Imperial Topaz
+                    testChordJson(root = 2, beat = 13.0), // ii -> Aragonite
+                    testChordJson(root = 5, beat = 17.0, type = 7), // V7 -> Azurite
+                    testChordJson(root = 7, beat = 21.0), // vii° -> Malachite
+                    testChordJson(root = 5, beat = 25.0, type = 7, alterations = listOf("b9")) // V7b9 -> Rhodonite
                 )
             ),
             emptyList()
@@ -494,11 +553,14 @@ class CrystalReverseEngineerTest {
 
         val beats = listOf(1.5, 5.5, 9.5, 13.5, 17.5, 21.5, 25.5)
         val referenceSystems = beats.map { chordCrystalAt(data, it).system }
+        val referenceMinerals = beats.map { chordCrystalAt(data, it).mineral.name }
 
         for (scheme in ConoscopicColorScheme.entries) {
             val prefs = ConoscopicVisualPreferences(colorScheme = scheme, includeMelody = false)
             val systems = beats.map { chordCrystalAt(data, it, prefs).system }
+            val minerals = beats.map { chordCrystalAt(data, it, prefs).mineral.name }
             assertEquals("CrystalSystem must be invariant under color scheme $scheme", referenceSystems, systems)
+            assertEquals("Mineral identity must be invariant under color scheme $scheme", referenceMinerals, minerals)
         }
 
         val sodiumPrefs = ConoscopicVisualPreferences(colorScheme = ConoscopicColorScheme.SODIUM, includeMelody = false)
@@ -508,23 +570,23 @@ class CrystalReverseEngineerTest {
             7,
             sodiumMinerals.size
         )
-        assertTrue(sodiumMinerals.contains("Amethyst Quartz"))
+        assertTrue(sodiumMinerals.contains("Aragonite"))
         assertTrue(sodiumMinerals.contains("Azurite"))
-        assertTrue(sodiumMinerals.contains("Tanzanite"))
-        assertTrue(sodiumMinerals.contains("Kyanite"))
+        assertTrue(sodiumMinerals.contains("Malachite"))
+        assertTrue(sodiumMinerals.contains("Rhodonite"))
     }
 
     @Test
-    fun splitMelodyScaleDegreesFollowUnifiedSevenSystemSymmetryLadder() {
+    fun splitMelodyScaleDegreesFollowKrumhanslKesslerStabilityAndLeapChirality() {
         val chords = listOf(
             testChordJson(root = 1, beat = 1.0, duration = 20.0, type = 5) // C major I held
         )
         val melody = listOf(
-            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false),  // 1̂ steady -> Tetragonal
-            MelodyNote(sd = "3", beat = 3.0, duration = 2.0, octave = 0, isRest = false),  // 3̂ ascending -> Trigonal (R)
-            MelodyNote(sd = "4", beat = 5.0, duration = 2.0, octave = 0, isRest = false),  // 4̂ passing -> Monoclinic
-            MelodyNote(sd = "#4", beat = 7.0, duration = 2.0, octave = 0, isRest = false), // #4̂ chromatic -> Triclinic
-            MelodyNote(sd = "5", beat = 9.0, duration = 2.0, octave = 0, isRest = false)   // 5̂ stepwise -> Tetragonal
+            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false),  // 1̂ steady -> Tetragonal (0 deg)
+            MelodyNote(sd = "3", beat = 3.0, duration = 2.0, octave = 0, isRest = false),  // 3̂ chord tone -> Orthorhombic (15 deg)
+            MelodyNote(sd = "1", beat = 5.0, duration = 2.0, octave = 1, isRest = false),  // 1̂ after ascending leap -> Trigonal (R)
+            MelodyNote(sd = "4", beat = 7.0, duration = 2.0, octave = 0, isRest = false),  // 4̂ non-chord -> Monoclinic (44 deg)
+            MelodyNote(sd = "#4", beat = 9.0, duration = 2.0, octave = 0, isRest = false)  // #4̂ chromatic non-chord -> Triclinic (60 deg)
             // Beat 11..15: Melody rest -> Isometric
         )
         val data = ConoscopicHarmonicMapper.buildSectionData(testSection("C", "major", chords), melody)
@@ -539,12 +601,12 @@ class CrystalReverseEngineerTest {
         }
 
         assertEquals(CrystalSystem.TETRAGONAL, melCrystal(1.5).system)
-        val m3 = melCrystal(3.5)
-        assertEquals(CrystalSystem.TRIGONAL, m3.system)
-        assertEquals("32 (R)", m3.pointGroup)
-        assertEquals(CrystalSystem.MONOCLINIC, melCrystal(5.5).system)
-        assertEquals(CrystalSystem.TRICLINIC, melCrystal(7.5).system)
-        assertEquals(CrystalSystem.TETRAGONAL, melCrystal(9.5).system)
+        assertEquals(CrystalSystem.ORTHORHOMBIC, melCrystal(3.5).system)
+        val mLeapHome = melCrystal(5.5)
+        assertEquals(CrystalSystem.TRIGONAL, mLeapHome.system)
+        assertEquals("32 (R)", mLeapHome.pointGroup)
+        assertEquals(CrystalSystem.MONOCLINIC, melCrystal(7.5).system)
+        assertEquals(CrystalSystem.TRICLINIC, melCrystal(9.5).system)
         assertEquals(CrystalSystem.ISOMETRIC, melCrystal(12.5).system)
     }
 
@@ -635,13 +697,36 @@ class CrystalReverseEngineerTest {
                     assertTrue(out.planeCount in 12..CRYSTAL_MAX_PLANES)
                     assertTrue(out.nAlpha <= out.nBeta + 1e-5f && out.nBeta <= out.nGamma + 1e-5f)
                 }
+                for (note in data.melodyNotes.take(12)) {
+                    val mFrame = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                        sectionData = data,
+                        beat = note.startBeat + 0.05,
+                        globalTranspose = 0,
+                        useRelativeIonianContext = false,
+                        preferences = prefs
+                    )
+                    CrystalReverseEngineer.invertInto(mFrame.opticalState, out)
+                    counts[out.system] = (counts[out.system] ?: 0) + 1
+                    assertTrue(out.planeCount in 12..CRYSTAL_MAX_PLANES)
+                    assertTrue(out.nAlpha <= out.nBeta + 1e-5f && out.nBeta <= out.nGamma + 1e-5f)
+                }
+                // Check a rest beat past section end to exercise Isometric rest crystals as well
+                val restFrame = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(
+                    sectionData = data,
+                    beat = facts.endBeat + 2.0,
+                    globalTranspose = 0,
+                    useRelativeIonianContext = false,
+                    preferences = prefs
+                )
+                CrystalReverseEngineer.invertInto(restFrame.opticalState, out)
+                counts[out.system] = (counts[out.system] ?: 0) + 1
             }
         }
 
-        // All 7 crystal systems must be genuinely populated on real Hooktheory chords (zero dead systems!)
+        // All 7 crystal systems must be genuinely populated on real Hooktheory songs (chords + melody + rests)
         for (sys in CrystalSystem.entries) {
             val n = counts[sys] ?: 0
-            assertTrue("Expected real catalog chords to populate $sys (got $n; counts=$counts)", n > 0)
+            assertTrue("Expected real catalog songs to populate $sys (got $n; counts=$counts)", n > 0)
         }
     }
 }

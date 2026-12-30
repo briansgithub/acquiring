@@ -519,7 +519,7 @@ class ConoscopicOpticsTest {
         val mlLines = ConoscopicOptics.buildMichelLevyContinuum(triadLines)
         val monoLines = listOf(triadLines.first().copy(weight = 1f))
         val lineSets = listOf(emptyList(), monoLines, triadLines, mlLines)
-        val compensators = listOf(0f, 530f, 137.5f)
+        val compensators = listOf(0f, 55f, 137.5f, 530f)
         val analyzers = listOf((PI / 2.0).toFloat(), 0f)
         val gyrotropies = listOf(0f, 0.72f, -0.55f)
         val signs = listOf(1f, -1f)
@@ -547,18 +547,19 @@ class ConoscopicOpticsTest {
                         val state = ConoscopicOpticalState(
                             stageAngleRad = 0.83f,
                             opticHalfAngleRad = if (checked % 3 == 0) 0f else 0.39f,
-                            birefringence = 0.048f,
+                            birefringence = 0.036f,
                             opticSign = sign,
-                            cutTiltRad = if (checked % 2 == 0) 0.31f else 0f,
-                            cutAzimuthRad = 1.17f,
+                            cutTiltRad = if (checked % 2 == 0) 0.22f else 0f,
+                            cutAzimuthRad = (PI / 2.0).toFloat(),
                             polarizerAngleRad = 0f,
                             analyzerAngleRad = anaAngle,
                             compensatorNm = compNm,
                             opticalActivityRad = rho,
-                            dispersion = 0.21f,
+                            dispersion = if (checked % 2 == 0) 0.67f else -0.50f,
                             thicknessScale = 1.14f,
                             bandSharpness = sharpness,
                             overallIntensity = 1.05f,
+                            viewRotationRad = if (checked % 3 == 1) 0.5236f else 0f,
                             lines = lines
                         )
                         prepared.prepare(state)
@@ -590,6 +591,166 @@ class ConoscopicOpticsTest {
                 }
             }
         }
-        assertTrue("Expected exhaustive mode sweep", checked >= 72)
+        assertTrue("Expected exhaustive mode sweep", checked >= 96)
+    }
+
+    @Test
+    fun tenthWaveCompensatorPreservesDarkCrossSwapsOpticSignAndBreaksChiralSymmetry() {
+        val halfPi = (PI / 2.0).toFloat()
+        val compNm = ConoscopicCompensator.TENTH_WAVE.retardationNm
+        assertEquals(55f, compNm, 1e-4f)
+
+        // 1. Dark cross remains ~90% dark (transmission ~0.097 at 550 THz)
+        val tCross = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0f,
+            gammaNm = 0f,
+            compensatorNm = compNm,
+            freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f,
+            analyzerAngleRad = halfPi
+        )
+        assertTrue("Expected lambda/10 dark cross to stay ~90% dark (T < 0.12), got $tCross", tCross in 0.06f..0.12f)
+
+        // 2. Flipping optic sign swaps NE (+45 deg) and NW (-45 deg) quadrants vividly
+        val gamma = 140f
+        val tNePos = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = (PI / 4.0).toFloat(), gammaNm = +gamma,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi
+        )
+        val tNwPos = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = (-PI / 4.0).toFloat(), gammaNm = +gamma,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi
+        )
+        val tNeNeg = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = (PI / 4.0).toFloat(), gammaNm = -gamma,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi
+        )
+        assertEquals(tNePos, ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = (-PI / 4.0).toFloat(), gammaNm = -gamma,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi
+        ), 1e-4f)
+        assertEquals(tNwPos, tNeNeg, 1e-4f)
+        assertTrue("Expected vivid NE vs NW contrast under lambda/10 plate", abs(tNePos - tNwPos) > 0.25f)
+
+        // 3. Breaks +rho vs -rho chiral symmetry at identical pupil point (making spiral handedness visible)
+        val tPosRho = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0.45f, gammaNm = 160f,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi,
+            opticalActivityRad = +0.55f
+        )
+        val tNegRho = ConoscopicOptics.jonesTransmission(
+            slowAzimuthRad = 0.45f, gammaNm = 160f,
+            compensatorNm = compNm, freqTHz = CONOSCOPIC_REF_FREQ_THZ,
+            polarizerAngleRad = 0f, analyzerAngleRad = halfPi,
+            opticalActivityRad = -0.55f
+        )
+        assertTrue(
+            "Expected lambda/10 plate to visibly differentiate +rho vs -rho (got $tPosRho vs $tNegRho)",
+            abs(tPosRho - tNegRho) > 0.08f
+        )
+    }
+
+    @Test
+    fun exactConsonanceDarkRingAppearsInsideApertureForMajorTriadAndNotMinorTriad() {
+        // C major triad (C4=60, E4=64, G4=67) using exact unfolded ring frequencies (4:5:6 ratio)
+        fun triadLines(midis: List<Int>): List<ConoscopicSpectralLine> {
+            val w = 1f / midis.size
+            return midis.map { m ->
+                val ringFreq = ConoscopicOptics.midiToUnfoldedRingFrequencyTHz(m, anchorTonicMidi = 60)
+                ConoscopicOptics.makeSpectralLine(
+                    midiNote = m,
+                    weight = w,
+                    mode = ConoscopicFrequencyMode.OCTAVE_FOLDED,
+                    scheme = ConoscopicColorScheme.SPECTRUM,
+                    semitonesFromTonic = (m - 60).mod(12),
+                    ringFrequencyTHzOverride = ringFreq
+                )
+            }
+        }
+
+        val cMaj = triadLines(listOf(60, 64, 67))
+        val cMin = triadLines(listOf(60, 63, 67))
+        val cMaj7 = triadLines(listOf(60, 64, 67, 71))
+
+        // At Gamma = 4 * c / f_C4 = 4 * 299792.458 / 405 = 2960.9 nm, C's 4th, E's 5th, G's 6th rings coincide
+        val targetGamma = 4f * SPEED_OF_LIGHT_NM_THZ / CONOSCOPIC_TONIC_ANCHOR_THZ
+        val ray = FloatArray(3)
+        // Find exact radius along 45 deg diagonal where Gamma(r) == targetGamma
+        var bestR = 0.5f
+        var bestErr = Float.MAX_VALUE
+        for (step in 500..990) {
+            val r = step / 1000f
+            val coord = r * 0.70710677f
+            ConoscopicOptics.evaluateCrystalRay(
+                u = coord, v = coord,
+                stageAngleRad = (PI / 4.0).toFloat(), opticHalfAngleRad = 0f,
+                birefringence = CONOSCOPIC_BASE_BIREFRINGENCE, opticSign = 1f,
+                cutTiltRad = 0f, cutAzimuthRad = 0f, outPair = ray
+            )
+            val err = abs(ray[0] - targetGamma)
+            if (err < bestErr) {
+                bestErr = err
+                bestR = r
+            }
+        }
+        assertTrue("Expected 4:5:6 consonance dark ring inside aperture (0.80..0.96), got r=$bestR", bestR in 0.80f..0.96f)
+
+        val halfPi = (PI / 2.0).toFloat()
+        fun avgTransmission(lines: List<ConoscopicSpectralLine>): Float =
+            lines.sumOf { l ->
+                (l.weight * ConoscopicOptics.jonesTransmission(
+                    slowAzimuthRad = (PI / 4.0).toFloat(),
+                    gammaNm = targetGamma,
+                    compensatorNm = 0f,
+                    freqTHz = l.opticalFrequencyTHz,
+                    ringFreqTHz = l.ringFrequencyTHz,
+                    polarizerAngleRad = 0f,
+                    analyzerAngleRad = halfPi
+                )).toDouble()
+            }.toFloat()
+
+        val tMaj = avgTransmission(cMaj)
+        val tMin = avgTransmission(cMin)
+        val tMaj7 = avgTransmission(cMaj7)
+        assertTrue("C major 4:5:6 nodal ring must go nearly dark (< 0.02), got $tMaj", tMaj < 0.02f)
+        assertTrue("C minor triad must remain bright at C major's 4:5:6 ring (> 0.15), got $tMin", tMin > 0.15f)
+        assertTrue("Added 7th (Cmaj7) must glow inside the major triad's dark ring (> 0.15), got $tMaj7", tMaj7 > 0.15f)
+    }
+
+    @Test
+    fun opticAxisDispersionSpreadsBlueInBrightModesRedInDarkModesZeroInDorianAndZeroAtTonic() {
+        assertEquals(0f, ConoscopicOptics.modalProfileForScale("dorian").opticAxisDispersion, 1e-4f)
+        assertTrue(ConoscopicOptics.modalProfileForScale("lydian").opticAxisDispersion > ConoscopicOptics.modalProfileForScale("major").opticAxisDispersion)
+        assertTrue(ConoscopicOptics.modalProfileForScale("major").opticAxisDispersion > 0f)
+        assertTrue(ConoscopicOptics.modalProfileForScale("minor").opticAxisDispersion < 0f)
+        assertTrue(ConoscopicOptics.modalProfileForScale("locrian").opticAxisDispersion < ConoscopicOptics.modalProfileForScale("minor").opticAxisDispersion)
+
+        val redLine = ConoscopicOptics.makeSpectralLine(60, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 0) // 405 THz
+        val blueLine = ConoscopicOptics.makeSpectralLine(70, 0.5f, ConoscopicFrequencyMode.OCTAVE_FOLDED, semitonesFromTonic = 10) // ~721 THz
+
+        val prep = ConoscopicPreparedFrame()
+        val halfV = Math.toRadians(15.0).toFloat() // 2V = 30 deg
+
+        // Bright mode (Lydian, r < v): blue optic axes spread wider than red
+        prep.prepare(ConoscopicOpticalState(opticHalfAngleRad = halfV, dispersion = +1.0f, lines = listOf(redLine, blueLine)))
+        assertTrue("Bright mode must spread blue eyes wider than red", prep.lineSinV[1] > prep.lineSinV[0] + 0.02f)
+
+        // Dark mode (Locrian, r > v): red optic axes spread wider than blue
+        prep.prepare(ConoscopicOpticalState(opticHalfAngleRad = halfV, dispersion = -1.0f, lines = listOf(redLine, blueLine)))
+        assertTrue("Dark mode must spread red eyes wider than blue", prep.lineSinV[0] > prep.lineSinV[1] + 0.02f)
+
+        // Dorian (neutral, dispersion = 0): red and blue eyes coincide exactly
+        prep.prepare(ConoscopicOpticalState(opticHalfAngleRad = halfV, dispersion = 0f, lines = listOf(redLine, blueLine)))
+        assertEquals(prep.lineSinV[0], prep.lineSinV[1], 1e-5f)
+
+        // Uniaxial tonic (2V = 0): modal dispersion has zero effect even in Lydian
+        prep.prepare(ConoscopicOpticalState(opticHalfAngleRad = 0f, dispersion = +1.0f, lines = listOf(redLine, blueLine)))
+        assertEquals(0f, prep.lineSinV[0], 1e-5f)
+        assertEquals(0f, prep.lineSinV[1], 1e-5f)
     }
 }

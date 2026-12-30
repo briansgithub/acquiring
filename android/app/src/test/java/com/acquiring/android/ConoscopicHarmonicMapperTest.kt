@@ -143,32 +143,39 @@ class ConoscopicHarmonicMapperTest {
             1e-3f
         )
 
-        // 2. Functional root -> stage rotation: Tonic = 0 deg, Dominant opens toward ~45 deg
-        assertEquals(0f, tonicFrame.stageAngleDeg, 0.01f)
-        assertTrue("Dominant should open isogyres toward 45 deg", domFrame.stageAngleDeg in 40f..48f)
+        // 2. Functional root -> stage rotation: 45 deg + 15 deg per fifth (I = 45, V = 60, IV = 30, V/V = 75)
+        assertEquals(45f, tonicFrame.stageAngleDeg, 0.01f)
+        assertEquals(60f, domFrame.stageAngleDeg, 0.01f)
+        assertEquals(30f, borrowedFrame.stageAngleDeg, 0.01f)
+        assertEquals(75f, appliedExtFrame.stageAngleDeg, 0.01f)
 
-        // 3. Scale-degree biaxiality & borrowing: Tonic I is uniaxial (2V=0), V7 tritone splits wide,
-        // borrowed minor iv splits with negative optic sign, applied secondary splits wide
+        // 3. Harmonic tension -> 2V & optic sign: Tonic I is uniaxial (2V=0, +), V7 splits wide (48 deg, +),
+        // borrowed minor iv splits with negative optic sign (30 deg, -), applied V9#11/V splits wide
         assertEquals(0f, tonicFrame.opticAxialAngle2VDeg, 0.01f)
         assertEquals(1f, tonicFrame.opticSign, 0.01f) // Major triad -> positive
-        assertTrue("V7 tritone should split melatopes widely", domFrame.opticAxialAngle2VDeg >= 42f)
+        assertTrue("V7 tritone should split melatopes widely", domFrame.opticAxialAngle2VDeg >= 45f)
         assertTrue("Borrowed minor iv should split melatopes", borrowedFrame.opticAxialAngle2VDeg >= 28f)
         assertEquals(-1f, borrowedFrame.opticSign, 0.01f) // Minor triad -> negative
-        assertTrue("Applied secondary dominant should split melatopes", appliedExtFrame.opticAxialAngle2VDeg >= 44f)
+        assertTrue("Applied altered dominant should split melatopes widely", appliedExtFrame.opticAxialAngle2VDeg >= 50f)
 
-        // 4. Extensions & alterations -> birefringence grows monotonically (triad < 7th < 9th#11)
-        assertTrue(tonicFrame.activeChord!!.birefringence < domFrame.activeChord!!.birefringence)
-        assertTrue(domFrame.activeChord!!.birefringence < appliedExtFrame.activeChord!!.birefringence)
+        // 4. Extensions -> plate thicknessScale grows monotonically (one equal layer per active note),
+        // while birefringence stays constant across sounding chords and drops to 0 on rest
+        assertEquals(CONOSCOPIC_BASE_BIREFRINGENCE, tonicFrame.activeChord!!.birefringence, 1e-4f)
+        assertEquals(CONOSCOPIC_BASE_BIREFRINGENCE, domFrame.activeChord!!.birefringence, 1e-4f)
+        assertTrue(tonicFrame.opticalState.thicknessScale < domFrame.opticalState.thicknessScale)
+        assertTrue(domFrame.opticalState.thicknessScale < appliedExtFrame.opticalState.thicknessScale)
 
-        // 5. Inversions -> crystal cut tilt increases monotonically (0 < 1st < 2nd < 3rd)
+        // 5. Inversions -> perpendicular crystal cut tilt increases monotonically (0 < 7 < 13 < 19 deg)
         assertEquals(0f, tonicFrame.cutTiltDeg, 0.01f)
-        assertTrue(domFrame.cutTiltDeg > 0f)
-        assertTrue(borrowedFrame.cutTiltDeg > domFrame.cutTiltDeg)
-        assertTrue(appliedExtFrame.cutTiltDeg > borrowedFrame.cutTiltDeg)
+        assertEquals(7f, domFrame.cutTiltDeg, 0.5f)
+        assertEquals(13f, borrowedFrame.cutTiltDeg, 0.5f)
+        assertEquals(19f, appliedExtFrame.cutTiltDeg, 0.5f)
+        assertEquals((kotlin.math.PI / 2.0).toFloat(), domFrame.opticalState.cutAzimuthRad, 1e-4f)
 
-        // Rest decays intensity cleanly with no active chord
+        // Rest decays intensity cleanly with no active chord and zero birefringence (cubic)
         assertNull(restFrame.activeChord)
         assertTrue(restFrame.opticalState.lines.isEmpty())
+        assertEquals(0f, restFrame.opticalState.birefringence, 1e-4f)
         assertTrue(restFrame.opticalState.overallIntensity < 0.3f)
     }
 
@@ -246,8 +253,8 @@ class ConoscopicHarmonicMapperTest {
             useRelativeIonianContext = true, melodyChordBalance = 0.5f, preferences = prefs
         )
 
-        assertTrue("III in A minor should be rotated away from 0 deg", minorContext.stageAngleDeg != 0f)
-        assertEquals("Lock in Major re-centers C major as I at 0 deg", 0f, majorLocked.stageAngleDeg, 0.01f)
+        assertEquals("III in A minor (-3 fifths) should sit at 0 deg (45 - 45)", 0f, minorContext.stageAngleDeg, 0.01f)
+        assertEquals("Lock in Major re-centers C major as I at 45 deg", 45f, majorLocked.stageAngleDeg, 0.01f)
     }
 
     @Test
@@ -286,19 +293,33 @@ class ConoscopicHarmonicMapperTest {
             useRelativeIonianContext = false, melodyChordBalance = 0.5f, preferences = prefs, isPlaying = true
         )
 
-        // Progressive scale-degree biaxial split: I < IV < V7
+        // Progressive scale-degree biaxial split: I (0) < IV (30) < V7 (48)
         assertEquals(0f, iClean.opticAxialAngle2VDeg, 0.01f)
-        assertTrue("IV (4-6-1) should open twin melatopes", ivFrame.opticAxialAngle2VDeg > 20f)
+        assertTrue("IV (4-6-1) should open twin melatopes", ivFrame.opticAxialAngle2VDeg >= 28f)
         assertTrue("V7 (tritone 4-7) should split wider than IV", v7PlayingA.opticAxialAngle2VDeg > ivFrame.opticAxialAngle2VDeg)
 
-        // Chromatic ascending melody leap ignites positive Airy spiral & expands rings
+        // Ascending chromatic melody leap ignites positive Airy spiral on melody (while beat does not change thickness)
         assertTrue("Ascending chromatic leap should ignite positive optical activity", iWithChromaticLeap.opticalActivityDeg > 15f)
-        assertTrue("Ascending leap should expand ring thicknessScale", iWithChromaticLeap.opticalState.thicknessScale > iClean.opticalState.thicknessScale)
-
-        // Live playback animates stage precession across beats inside a held chord
+        assertEquals(
+            "Beat pulse must modulate brightness only and keep chord thicknessScale constant",
+            v7PlayingA.opticalState.thicknessScale,
+            v7PlayingB.opticalState.thicknessScale,
+            1e-4f
+        )
         assertTrue(
-            "Held dominant chord should precess smoothly while playing",
-            kotlin.math.abs(v7PlayingA.stageAngleDeg - v7PlayingB.stageAngleDeg) > 2f
+            "Beat pulse must visibly modulate brightness (overallIntensity)",
+            v7PlayingA.opticalState.overallIntensity > v7PlayingB.opticalState.overallIntensity
+        )
+
+        // Live playback caps stage wobble cleanly within +-5 deg around the 60 deg dominant angle
+        assertTrue(
+            "Held dominant chord wobble must stay capped within +-5 deg of 60 deg",
+            kotlin.math.abs(v7PlayingA.stageAngleDeg - 60f) <= 5.05f &&
+                kotlin.math.abs(v7PlayingB.stageAngleDeg - 60f) <= 5.05f
+        )
+        assertTrue(
+            "Held dominant chord should gently breathe while playing",
+            kotlin.math.abs(v7PlayingA.stageAngleDeg - v7PlayingB.stageAngleDeg) > 0.5f
         )
     }
 
@@ -379,12 +400,14 @@ class ConoscopicHarmonicMapperTest {
         )
 
         assertEquals(0f, melTonic.opticAxialAngle2VDeg, 0.01f)
-        assertTrue("Chromatic #4 melody should split melatopes wide", melLeapStart.opticAxialAngle2VDeg >= 44f)
+        assertTrue("Chromatic #4 non-chord melody should split melatopes wide (>= 55 deg)", melLeapStart.opticAxialAngle2VDeg >= 55f)
         assertTrue("Ascending chromatic leap should ignite Airy spiral", melLeapStart.opticalActivityDeg > 15f)
+        assertEquals("Chord layer itself must have zero optical activity", 0f, chordWith.opticalActivityDeg, 1e-4f)
         assertEquals("Melody visualizer must emit strictly 1 line immediately after leap", 1, melLeapStart.hudLines.size)
         assertEquals(1, melLeapStart.opticalState.lines.size)
         assertEquals("Sustained melody emits 1 pure optical line", 1, melLeapSustained.hudLines.size)
         assertNull("Melody rest should have no active melody while chord still holds", melRest.activeMelody)
+        assertEquals(0f, melRest.opticalState.birefringence, 1e-4f)
         assertTrue("Melody rest should dim intensity cleanly", melRest.opticalState.overallIntensity < 0.25f)
     }
 
@@ -724,23 +747,23 @@ class ConoscopicHarmonicMapperTest {
         assertEquals("minor", amUnlocked.effectiveScale)
         assertEquals("major", amLocked.effectiveScale)
 
-        // Unlocked in A minor: Am (i) is achiral uniaxial home (2V=0, alpha=0, rho=0);
-        // C (III) is sharpward chiral tonic prolongation (Right Trigonal Airy spiral)
+        // Unlocked in A minor: Am (i) is uniaxial home (2V=0, alpha=45, rho=0);
+        // C (III, -3 fifths) has small 2V=16 deg so eye-line direction (0 deg) is visible, with rho=0 on chords
         assertEquals(0f, amUnlocked.opticAxialAngle2VDeg, 0.01f)
-        assertEquals(0f, amUnlocked.stageAngleDeg, 0.01f)
+        assertEquals(45f, amUnlocked.stageAngleDeg, 0.01f)
         assertEquals(0f, amUnlocked.opticalActivityDeg, 0.01f)
-        assertTrue("III (C) in A minor must open tight chiral Airy spiral", cUnlocked.opticAxialAngle2VDeg in 4f..10f)
-        assertTrue("III (C) in A minor must ignite positive Right-Quartz optical activity", cUnlocked.opticalActivityDeg >= 15f)
-        assertTrue("III (C) in A minor must be rotated away from 0 deg", cUnlocked.stageAngleDeg != 0f)
+        assertEquals(16f, cUnlocked.opticAxialAngle2VDeg, 0.5f)
+        assertEquals(0f, cUnlocked.opticalActivityDeg, 0.01f)
+        assertEquals(0f, cUnlocked.stageAngleDeg, 0.01f)
 
-        // Locked in Major (C major): C (I) snaps to achiral uniaxial home (2V=0, alpha=0, rho=0);
-        // Am (vi) shifts into flatward chiral tonic prolongation (Left Trigonal Airy spiral)
+        // Locked in Major (C major): C (I) snaps to uniaxial home (2V=0, alpha=45, rho=0);
+        // Am (vi, +3 fifths) opens 2V=16 deg at 90 deg (calm cross alignment) with rho=0 on chords
         assertEquals(0f, cLocked.opticAxialAngle2VDeg, 0.01f)
-        assertEquals(0f, cLocked.stageAngleDeg, 0.01f)
+        assertEquals(45f, cLocked.stageAngleDeg, 0.01f)
         assertEquals(0f, cLocked.opticalActivityDeg, 0.01f)
-        assertTrue("Am (vi) when locked in C major must open tight chiral Airy spiral", amLocked.opticAxialAngle2VDeg in 4f..10f)
-        assertTrue("Am (vi) when locked in C major must ignite negative Left-Quartz optical activity", amLocked.opticalActivityDeg <= -15f)
-        assertTrue("Am (vi) when locked in C major must rotate away from 0 deg", amLocked.stageAngleDeg != 0f)
+        assertEquals(16f, amLocked.opticAxialAngle2VDeg, 0.5f)
+        assertEquals(0f, amLocked.opticalActivityDeg, 0.01f)
+        assertEquals(90f, amLocked.stageAngleDeg, 0.01f)
 
         // Degree badges re-anchor cleanly (A: 1̂ -> 6̂; C: ♭3̂ -> 1̂)
         assertEquals("1̂", amUnlocked.hudLines.first { it.pitchLabel == "A" }.scaleDegreeLabel)
@@ -805,12 +828,71 @@ class ConoscopicHarmonicMapperTest {
         assertEquals(-1f, fMin.opticSign, 1e-4f)
         assertEquals(1f, fEb.opticSign, 1e-4f)
 
+        // Key modulation rotates whole view 15 deg per fifth (C -> C minor = 0 deg; C -> Eb (-3 fifths) = -45 deg)
+        assertEquals(0f, Math.toDegrees(fMaj.opticalState.viewRotationRad.toDouble()).toFloat(), 0.1f)
+        assertEquals(0f, Math.toDegrees(fMin.opticalState.viewRotationRad.toDouble()).toFloat(), 0.1f)
+        assertEquals(-45f, Math.toDegrees(fEb.opticalState.viewRotationRad.toDouble()).toFloat(), 0.1f)
+
         val sMaj = cache.targetStateAtBeat(data, 1.5, 0, false, false, 0.5f, prefs, isPlaying = true)
         val sMin = cache.targetStateAtBeat(data, 5.5, 0, false, false, 0.5f, prefs, isPlaying = true)
         val sEb = cache.targetStateAtBeat(data, 9.5, 0, false, false, 0.5f, prefs, isPlaying = true)
         assertEquals(1f, sMaj.opticSign, 1e-4f)
         assertEquals(-1f, sMin.opticSign, 1e-4f)
         assertEquals(1f, sEb.opticSign, 1e-4f)
+        assertEquals(-45f, Math.toDegrees(sEb.viewRotationRad.toDouble()).toFloat(), 0.1f)
+    }
+
+    @Test
+    fun ii7V7Imaj7UnwindsClockHandV42KeepsBothEyesInApertureAndMelodyDoublesRingsPerOctave() {
+        val chords = listOf(
+            chordJson(root = 2, beat = 1.0, type = 7),                // ii7 (+2 fifths = 75 deg, 2V=30, -)
+            chordJson(root = 5, beat = 5.0, type = 7, inversion = 3), // V4/2 (+1 fifth = 60 deg, 2V=48, +, tilt=19)
+            chordJson(root = 1, beat = 9.0, type = 7)                 // Imaj7 (0 fifths = 45 deg, 2V=16, +)
+        )
+        val melody = listOf(
+            MelodyNote(sd = "1", beat = 1.0, duration = 2.0, octave = 0, isRest = false), // C4
+            MelodyNote(sd = "7", beat = 3.0, duration = 2.0, octave = 0, isRest = false), // B4
+            MelodyNote(sd = "1", beat = 5.0, duration = 2.0, octave = 1, isRest = false)  // C5
+        )
+        val data = ConoscopicHarmonicMapper.buildSectionData(sectionInKey("C", "major", chords), melody)
+        val prefs = ConoscopicVisualPreferences(includeMelody = false)
+
+        val fIi7 = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 1.5, 0, false, false, 0.5f, prefs)
+        val fV42 = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 5.5, 0, false, false, 0.5f, prefs)
+        val fImaj7 = ConoscopicHarmonicMapper.targetChordFrameAtBeat(data, 9.5, 0, false, false, 0.5f, prefs)
+
+        // Clock-hand unwinding: ii7 (75 deg, 2V=30, -) -> V7 (60 deg, 2V=49, +) -> Imaj7 (45 deg, 2V=0, +)
+        assertEquals(75f, fIi7.stageAngleDeg, 0.1f)
+        assertEquals(60f, fV42.stageAngleDeg, 0.1f)
+        assertEquals(45f, fImaj7.stageAngleDeg, 0.1f)
+        assertEquals(30f, fIi7.opticAxialAngle2VDeg, 0.5f)
+        assertTrue(fV42.opticAxialAngle2VDeg in 45f..50f)
+        assertEquals(0f, fImaj7.opticAxialAngle2VDeg, 0.1f)
+        assertEquals(-1f, fIi7.opticSign, 1e-4f)
+        assertEquals(1f, fV42.opticSign, 1e-4f)
+        assertEquals(1f, fImaj7.opticSign, 1e-4f)
+        assertEquals(4f / 3f, fImaj7.opticalState.thicknessScale, 0.02f)
+
+        // Even 3rd-inversion V4/2 (2V = 48 deg, tilt = 19 deg perpendicular to eye line) keeps BOTH eyes inside unit pupil!
+        val vRad = fV42.opticalState.opticHalfAngleRad
+        val tiltRad = fV42.opticalState.cutTiltRad
+        val sinV = kotlin.math.sin(vRad.toDouble())
+        val cosV = kotlin.math.cos(vRad.toDouble())
+        val sinT = kotlin.math.sin(tiltRad.toDouble())
+        val cosT = kotlin.math.cos(tiltRad.toDouble())
+        // OA in crystal space is (+-sinV, 0, cosV); after perpendicular tilt (around X) laboratory z-component is cosV * cosT
+        val sinThetaLab = kotlin.math.sqrt((1.0 - (cosV * cosT) * (cosV * cosT)).coerceAtLeast(0.0))
+        val pupilRadius = (sinThetaLab * CONOSCOPIC_MEAN_REFRACTIVE_INDEX / CONOSCOPIC_NUMERICAL_APERTURE).toFloat()
+        assertTrue("Both V4/2 eyes must remain inside aperture (r < 0.96), got r=$pupilRadius", pupilRadius < 0.96f)
+
+        // Melody ring count increases monotonically from B4 (7̂) up to C5 (1̂) and doubles per octave (C5 == 2 * C4)
+        val melPrefs = ConoscopicVisualPreferences(splitChordAndMelody = true)
+        val mC4 = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(data, 1.5, 0, false, melPrefs).opticalState.lines.single()
+        val mB4 = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(data, 3.5, 0, false, melPrefs).opticalState.lines.single()
+        val mC5 = ConoscopicHarmonicMapper.targetMelodyFrameAtBeat(data, 5.5, 0, false, melPrefs).opticalState.lines.single()
+        assertTrue("Rising from B4 (7̂) to C5 (1̂) must increase ring frequency instead of halving", mC5.ringFrequencyTHz > mB4.ringFrequencyTHz)
+        assertEquals("One octave up (C4 -> C5) must double ring frequency", mC4.ringFrequencyTHz * 2f, mC5.ringFrequencyTHz, 0.5f)
+        assertEquals("Color stays octave-folded for pitch class identity", mC4.opticalFrequencyTHz, mC5.opticalFrequencyTHz, 0.05f)
     }
 
     @Test

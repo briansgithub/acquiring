@@ -297,15 +297,24 @@ internal class CrystalUniformBuffers {
     val colorR = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val colorG = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
     val colorB = FloatArray(CONOSCOPIC_MAX_SPECTRAL_LINES)
+    // Pre-allocated overlay projection buffers (SR-11: zero per-frame heap allocations)
+    val latticeX = FloatArray(8)
+    val latticeY = FloatArray(8)
+    val meridianX = FloatArray(INDICATRIX_SEGMENTS + 1)
+    val meridianY = FloatArray(INDICATRIX_SEGMENTS + 1)
+    val plateTopX = FloatArray(CUT_PLATE_VERTICES)
+    val plateTopY = FloatArray(CUT_PLATE_VERTICES)
+    val plateBotX = FloatArray(CUT_PLATE_VERTICES)
+    val plateBotY = FloatArray(CUT_PLATE_VERTICES)
     var lineCount: Int = 0
     var dispersion: Float = 0.14f
     var overallIntensity: Float = 1f
-    var bandSharpness: Float = CONOSCOPIC_CRISP_BAND_SHARPNESS
+    var bandSharpness: Float = CONOSCOPIC_BLEND_BAND_SHARPNESS
 
     fun fillFromState(
         state: ConoscopicOpticalState,
-        nowNanos: Long,
-        isPlaying: Boolean,
+        nowNanos: Long = 0L,
+        isPlaying: Boolean = false,
         targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal {
         if (targetLockState != null) {
@@ -316,61 +325,49 @@ internal class CrystalUniformBuffers {
         }
         return fillShared(
             stageAngleRad = state.stageAngleRad,
-            cutTiltRad = state.cutTiltRad,
-            cutAzimuthRad = state.cutAzimuthRad,
-            opticSign = state.opticSign,
+            viewRotationRad = state.viewRotationRad,
             dispersion = state.dispersion,
             overallIntensity = state.overallIntensity,
             bandSharpness = state.bandSharpness,
-            lines = state.lines,
-            nowNanos = nowNanos,
-            isPlaying = isPlaying
+            lines = state.lines
         )
     }
 
     fun fillFromMutableState(
         state: ConoscopicMutableOpticalState,
-        nowNanos: Long,
-        isPlaying: Boolean,
+        nowNanos: Long = 0L,
+        isPlaying: Boolean = false,
         targetLockState: ConoscopicOpticalState? = null
     ): ReverseEngineeredCrystal {
         CrystalReverseEngineer.invertMutableInto(state, crystal, targetLockState = targetLockState)
         return fillShared(
             stageAngleRad = state.stageAngleRad,
-            cutTiltRad = state.cutTiltRad,
-            cutAzimuthRad = state.cutAzimuthRad,
-            opticSign = state.opticSign,
+            viewRotationRad = state.viewRotationRad,
             dispersion = state.dispersion,
             overallIntensity = state.overallIntensity,
             bandSharpness = state.bandSharpness,
-            lines = state.lines,
-            nowNanos = nowNanos,
-            isPlaying = isPlaying
+            lines = state.lines
         )
     }
 
     private fun fillShared(
         stageAngleRad: Float,
-        cutTiltRad: Float,
-        cutAzimuthRad: Float,
-        opticSign: Float,
+        viewRotationRad: Float,
         dispersion: Float,
         overallIntensity: Float,
         bandSharpness: Float,
-        lines: List<ConoscopicSpectralLine>,
-        nowNanos: Long,
-        isPlaying: Boolean
+        lines: List<ConoscopicSpectralLine>
     ): ReverseEngineeredCrystal {
-        val timeSpin = if (isPlaying && nowNanos > 0L) {
-            ((nowNanos / 1_000_000_000.0) * 0.48) % (2.0 * PI)
-        } else {
-            0.35
-        }
-        val yaw = stageAngleRad * 0.85f + cutAzimuthRad * 0.25f + timeSpin.toFloat()
-        val pitch = 0.34f + cutTiltRad * 0.55f
-        val roll = cutTiltRad * 0.45f * (if (opticSign >= 0f) 1f else -1f)
-
-        buildOrientationMatrices(yaw, pitch, roll, rotCrystalToWorld, rotWorldToCrystal)
+        // Fixed 3/4 microscope-stage camera looking at crystal +Z stage normal;
+        // azimuth matches the 2D interference figure's exact (stageAngleRad + viewRotationRad)
+        // with zero free spin and zero outer-crystal inversion tilt (tilt lives on the Cut Plate).
+        val figureAzimuthRad = stageAngleRad + viewRotationRad
+        buildStageOrientationMatrices(
+            azimuthRad = figureAzimuthRad,
+            cameraElevationRad = CRYSTAL_STAGE_CAMERA_ELEVATION_RAD,
+            outCrystalToWorld = rotCrystalToWorld,
+            outWorldToCrystal = rotWorldToCrystal
+        )
 
         val count = min(lines.size, CONOSCOPIC_MAX_SPECTRAL_LINES)
         lineCount = count
@@ -391,9 +388,52 @@ internal class CrystalUniformBuffers {
     }
 
     companion object {
+        internal const val INDICATRIX_SEGMENTS = 24
+        internal const val CUT_PLATE_VERTICES = 8
+        internal const val CRYSTAL_STAGE_CAMERA_ELEVATION_RAD = (48.0 * PI / 180.0).toFloat()
+
         /**
-         * Builds orthonormal 3x3 matrices mapping crystal `(x, y, z)` (with crystallographic `c`-axis
-         * along `+z`) into screen `(X right, Y up, Z toward viewer)`, plus its exact transpose inverse.
+         * Builds orthonormal 3x3 matrices for a fixed 3/4 microscope-stage camera:
+         * `R = Rx(-cameraElevationRad) * Rz(azimuthRad)`.
+         *
+         * Crystal `+X` (the optic-axis eye line) rotates counter-clockwise by `azimuthRad`
+         * around the crystal `+Z` stage axis — matching the 2D conoscopic aperture's exact
+         * `(cos alpha, sin alpha)` eye-line direction — while the fixed elevation tilts the
+         * crystallographic `c`-axis (`+Z`) upward and toward the viewer for clear 3D depth.
+         */
+        fun buildStageOrientationMatrices(
+            azimuthRad: Float,
+            cameraElevationRad: Float,
+            outCrystalToWorld: FloatArray,
+            outWorldToCrystal: FloatArray
+        ) {
+            val ca = cos(azimuthRad.toDouble()).toFloat()
+            val sa = sin(azimuthRad.toDouble()).toFloat()
+            val ce = cos(cameraElevationRad.toDouble()).toFloat()
+            val se = sin(cameraElevationRad.toDouble()).toFloat()
+
+            // R = Rx(-E) * Rz(alpha):
+            //   Row 0: ( ca,      -sa,      0  )
+            //   Row 1: ( ce * sa,  ce * ca, se )
+            //   Row 2: (-se * sa, -se * ca, ce )
+            outCrystalToWorld[0] = ca; outCrystalToWorld[1] = -sa; outCrystalToWorld[2] = 0f
+            outCrystalToWorld[3] = ce * sa; outCrystalToWorld[4] = ce * ca; outCrystalToWorld[5] = se
+            outCrystalToWorld[6] = -se * sa; outCrystalToWorld[7] = -se * ca; outCrystalToWorld[8] = ce
+
+            // Transpose inverse
+            outWorldToCrystal[0] = outCrystalToWorld[0]
+            outWorldToCrystal[1] = outCrystalToWorld[3]
+            outWorldToCrystal[2] = outCrystalToWorld[6]
+            outWorldToCrystal[3] = outCrystalToWorld[1]
+            outWorldToCrystal[4] = outCrystalToWorld[4]
+            outWorldToCrystal[5] = outCrystalToWorld[7]
+            outWorldToCrystal[6] = outCrystalToWorld[2]
+            outWorldToCrystal[7] = outCrystalToWorld[5]
+            outWorldToCrystal[8] = outCrystalToWorld[8]
+        }
+
+        /**
+         * General Euler orientation helper retained for compatibility tests.
          */
         fun buildOrientationMatrices(
             yaw: Float,
@@ -402,15 +442,10 @@ internal class CrystalUniformBuffers {
             outCrystalToWorld: FloatArray,
             outWorldToCrystal: FloatArray
         ) {
-            // Step 1: Rotate crystal (x, y, z) -> stand c-axis (z) vertically along world +Y:
-            //   x' = x, y' = z, z' = -y
-            // Step 2: Spin by yaw around Y, tilt by pitch around X, roll around Z
             val cy = cos(yaw.toDouble()).toFloat(); val sy = sin(yaw.toDouble()).toFloat()
             val cp = cos(pitch.toDouble()).toFloat(); val sp = sin(pitch.toDouble()).toFloat()
             val cr = cos(roll.toDouble()).toFloat(); val sr = sin(roll.toDouble()).toFloat()
 
-            // R_total = Rz(roll) * Rx(pitch) * Ry(yaw) applied to basis cols eX=(1,0,0), eY=(0,0,-1), eZ=(0,1,0)
-            // First compute R = Rz * Rx * Ry
             val r00 = cr * cy - sr * sp * sy
             val r01 = -sr * cp
             val r02 = cr * sy + sr * sp * cy
@@ -423,12 +458,10 @@ internal class CrystalUniformBuffers {
             val r21 = sp
             val r22 = cp * cy
 
-            // Map crystal columns: col0 = R*(1,0,0), col1 = R*(0,0,-1), col2 = R*(0,1,0)
             outCrystalToWorld[0] = r00; outCrystalToWorld[1] = -r02; outCrystalToWorld[2] = r01
             outCrystalToWorld[3] = r10; outCrystalToWorld[4] = -r12; outCrystalToWorld[5] = r11
             outCrystalToWorld[6] = r20; outCrystalToWorld[7] = -r22; outCrystalToWorld[8] = r21
 
-            // Inverse of orthonormal matrix is its transpose
             outWorldToCrystal[0] = outCrystalToWorld[0]
             outWorldToCrystal[1] = outCrystalToWorld[3]
             outWorldToCrystal[2] = outCrystalToWorld[6]
@@ -463,10 +496,11 @@ internal class CrystalAgslRenderer {
         shader.setFloatUniform("uRot0", m[0]); shader.setFloatUniform("uRot1", m[1]); shader.setFloatUniform("uRot2", m[2])
         shader.setFloatUniform("uRot3", m[3]); shader.setFloatUniform("uRot4", m[4]); shader.setFloatUniform("uRot5", m[5])
         shader.setFloatUniform("uRot6", m[6]); shader.setFloatUniform("uRot7", m[7]); shader.setFloatUniform("uRot8", m[8])
+        val gemFire = (0.12f + 0.18f * abs(buffers.dispersion)).coerceIn(0.08f, 0.36f)
         shader.setFloatUniform("uNavg", crystal.nAvg)
-        shader.setFloatUniform("uDispersion", buffers.dispersion)
+        shader.setFloatUniform("uDispersion", gemFire)
         shader.setFloatUniform("uIntensity", buffers.overallIntensity)
-        shader.setFloatUniform("uTranslucent", if (translucentForLattice) 0.52f else 0f)
+        shader.setFloatUniform("uTranslucent", if (translucentForLattice) 0.52f else 0.28f)
         shader.setFloatUniform("uCrispMix", if (buffers.bandSharpness > 1.5f) 1f else 0f)
         shader.setFloatUniform("uModeR", modeColor.red.toDouble().pow(2.2).toFloat())
         shader.setFloatUniform("uModeG", modeColor.green.toDouble().pow(2.2).toFloat())
@@ -528,7 +562,7 @@ internal class CrystalSoftwareRenderer(private val gridSize: Int = 112) {
         val roy = m[5] * camZ
         val roz = m[8] * camZ
         val f0Base = ((nAvg - 1f) / (nAvg + 1f)).let { it * it }
-        val translucent = if (translucentForLattice) 0.52f else 0f
+        val translucent = if (translucentForLattice) 0.52f else 0.28f
 
         var idx = 0
         for (py in 0 until gridSize) {
@@ -653,6 +687,26 @@ private val UNIT_CELL_EDGES = intArrayOf(
     3, 7, 5, 7, 6, 7
 )
 
+// Pre-allocated dashed PathEffect for optic axes (SR-11)
+private val OPTIC_AXIS_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+private val INDICATRIX_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+
+// Precomputed unit octagon (cos, sin) for the internal Cut Plate slice
+private val CUT_PLATE_COS = FloatArray(CrystalUniformBuffers.CUT_PLATE_VERTICES) { i ->
+    cos(((i + 0.5) * 2.0 * PI / CrystalUniformBuffers.CUT_PLATE_VERTICES)).toFloat()
+}
+private val CUT_PLATE_SIN = FloatArray(CrystalUniformBuffers.CUT_PLATE_VERTICES) { i ->
+    sin(((i + 0.5) * 2.0 * PI / CrystalUniformBuffers.CUT_PLATE_VERTICES)).toFloat()
+}
+
+// Precomputed unit circle (cos, sin) for optical indicatrix meridians
+private val INDICATRIX_COS = FloatArray(CrystalUniformBuffers.INDICATRIX_SEGMENTS + 1) { i ->
+    cos((i.toDouble() / CrystalUniformBuffers.INDICATRIX_SEGMENTS) * 2.0 * PI).toFloat()
+}
+private val INDICATRIX_SIN = FloatArray(CrystalUniformBuffers.INDICATRIX_SEGMENTS + 1) { i ->
+    sin((i.toDouble() / CrystalUniformBuffers.INDICATRIX_SEGMENTS) * 2.0 * PI).toFloat()
+}
+
 private fun projectCrystalPoint(
     cx: Float,
     cy: Float,
@@ -672,9 +726,203 @@ private fun projectCrystalPoint(
     return Offset(sx, sy)
 }
 
+private fun DrawScope.drawOpticAxesLines(
+    buffers: CrystalUniformBuffers,
+    halfMin: Float,
+    cx: Float,
+    cy: Float
+) {
+    val crystal = buffers.crystal
+    val m = buffers.rotCrystalToWorld
+    val oaLen = 0.86f
+    val oa1 = crystal.opticAxis1
+    val oa2 = crystal.opticAxis2
+    val oa1Pos = projectCrystalPoint(oa1[0] * oaLen, oa1[1] * oaLen, oa1[2] * oaLen, m, halfMin, cx, cy)
+    val oa1Neg = projectCrystalPoint(-oa1[0] * oaLen, -oa1[1] * oaLen, -oa1[2] * oaLen, m, halfMin, cx, cy)
+    val oaColor = Color(0xFFFFD54F).copy(alpha = 0.92f)
+    val oaHalo = Color(0xFFFFD54F).copy(alpha = 0.28f)
+    val strokePx = 1.8.dp.toPx()
+    val dotPx = 3.6.dp.toPx()
+
+    drawLine(oaColor, oa1Neg, oa1Pos, strokeWidth = strokePx, pathEffect = OPTIC_AXIS_DASH_EFFECT, cap = StrokeCap.Round)
+    drawCircle(oaHalo, radius = dotPx * 1.9f, center = oa1Pos)
+    drawCircle(oaColor, radius = dotPx, center = oa1Pos)
+    drawCircle(oaHalo, radius = dotPx * 1.9f, center = oa1Neg)
+    drawCircle(oaColor, radius = dotPx, center = oa1Neg)
+
+    if (crystal.opticAxialAngle2VDeg >= 3f) {
+        val oa2Pos = projectCrystalPoint(oa2[0] * oaLen, oa2[1] * oaLen, oa2[2] * oaLen, m, halfMin, cx, cy)
+        val oa2Neg = projectCrystalPoint(-oa2[0] * oaLen, -oa2[1] * oaLen, -oa2[2] * oaLen, m, halfMin, cx, cy)
+        drawLine(oaColor, oa2Neg, oa2Pos, strokeWidth = strokePx, pathEffect = OPTIC_AXIS_DASH_EFFECT, cap = StrokeCap.Round)
+        drawCircle(oaHalo, radius = dotPx * 1.9f, center = oa2Pos)
+        drawCircle(oaColor, radius = dotPx, center = oa2Pos)
+        drawCircle(oaHalo, radius = dotPx * 1.9f, center = oa2Neg)
+        drawCircle(oaColor, radius = dotPx, center = oa2Neg)
+    }
+}
+
+/**
+ * Draws the three matched optical overlays inside the 3D gem (zero per-frame heap allocations, `SR-11`):
+ * 1. **Optical Indicatrix:** stretched prolate egg along `c` for Major (`+`), flattened oblate lens
+ *    for Minor (`-`), or dim sphere for cubic rest.
+ * 2. **Cut Plate:** octagonal optical wafer tilted across the eye line (`YZ` plane) by `cutTiltRad`
+ *    (inversion) with thickness scaled by `plateThicknessScale` (one equal layer per active note).
+ * 3. **Two Eye Axes (`OA1`, `OA2`):** dashed gold optic axes at `+-V` emerging through the gem.
+ */
+private fun DrawScope.drawCrystalOpticsOverlay(
+    buffers: CrystalUniformBuffers
+) {
+    val crystal = buffers.crystal
+    val m = buffers.rotCrystalToWorld
+    val halfMin = size.minDimension * 0.5f
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.5f
+
+    // 1. Optical Indicatrix (prolate egg for Major +, oblate lens for Minor -, sphere for cubic)
+    val isCubic = crystal.system == CrystalSystem.ISOMETRIC
+    val sinV = sin((crystal.opticAxialAngle2VDeg * 0.5 * PI / 180.0)).toFloat()
+    val biaxialFlatten = 0.05f * sinV * sinV
+    val indRx: Float
+    val indRy: Float
+    val indRz: Float
+    val indColor: Color
+    when {
+        isCubic -> {
+            indRx = 0.28f; indRy = 0.28f; indRz = 0.28f
+            indColor = Color(0xFFA8B5CC).copy(alpha = 0.42f)
+        }
+        crystal.opticSign >= 0f -> {
+            // Prolate stretched egg along c (+Z): major-type (+)
+            indRx = 0.26f; indRy = 0.26f - biaxialFlatten; indRz = 0.46f
+            indColor = Color(0xFF7BE8FF).copy(alpha = 0.72f)
+        }
+        else -> {
+            // Oblate flattened lens perpendicular to c (+Z): minor-type (-)
+            indRx = 0.44f; indRy = 0.44f - biaxialFlatten; indRz = 0.22f
+            indColor = Color(0xFFD2A4FF).copy(alpha = 0.72f)
+        }
+    }
+
+    val indStroke = 1.4.dp.toPx()
+    val eqStroke = 1.15.dp.toPx()
+    val segs = CrystalUniformBuffers.INDICATRIX_SEGMENTS
+    val mx = buffers.meridianX
+    val my = buffers.meridianY
+
+    // Helper to project & draw one meridian loop using pre-allocated buffers
+    // Plane 0: XZ (eye-line meridian), Plane 1: YZ (perpendicular meridian), Plane 2: XY (equator)
+    for (plane in 0 until 3) {
+        for (i in 0..segs) {
+            val c = INDICATRIX_COS[i]
+            val s = INDICATRIX_SIN[i]
+            val px: Float
+            val py: Float
+            val pz: Float
+            when (plane) {
+                0 -> { px = indRx * c; py = 0f; pz = indRz * s }
+                1 -> { px = 0f; py = indRy * c; pz = indRz * s }
+                else -> { px = indRx * c; py = indRy * s; pz = 0f }
+            }
+            val pt = projectCrystalPoint(px, py, pz, m, halfMin, cx, cy)
+            mx[i] = pt.x
+            my[i] = pt.y
+        }
+        val color = if (plane == 2) indColor.copy(alpha = indColor.alpha * 0.85f) else indColor
+        val sw = if (plane == 2) eqStroke else indStroke
+        val pe = if (plane == 1) INDICATRIX_DASH_EFFECT else null
+        for (i in 0 until segs) {
+            drawLine(
+                color = color,
+                start = Offset(mx[i], my[i]),
+                end = Offset(mx[i + 1], my[i + 1]),
+                strokeWidth = sw,
+                pathEffect = pe,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    // 2. Cut Plate: tilted across the eye line (rotation around crystal X) with thickness = note layers
+    if (!isCubic) {
+        val tilt = crystal.cutTiltRad
+        val cTilt = cos(tilt.toDouble()).toFloat()
+        val sTilt = sin(tilt.toDouble()).toFloat()
+        val plateRadius = 0.50f
+        val halfThick = (0.044f * crystal.plateThicknessScale).coerceIn(0.025f, 0.145f)
+        // Normal to tilted plate in crystal space: (0, sin(tilt), cos(tilt))
+        val normY = sTilt
+        val normZ = cTilt
+        val topX = buffers.plateTopX
+        val topY = buffers.plateTopY
+        val botX = buffers.plateBotX
+        val botY = buffers.plateBotY
+        val nVerts = CrystalUniformBuffers.CUT_PLATE_VERTICES
+        for (i in 0 until nVerts) {
+            val lx = plateRadius * CUT_PLATE_COS[i]
+            val ly = plateRadius * CUT_PLATE_SIN[i]
+            // Rotate (lx, ly, 0) around X by tilt: (lx, ly * cos(tilt), -ly * sin(tilt))
+            val rx = lx
+            val ry = ly * cTilt
+            val rz = -ly * sTilt
+            val pTop = projectCrystalPoint(
+                rx,
+                ry + normY * halfThick,
+                rz + normZ * halfThick,
+                m, halfMin, cx, cy
+            )
+            val pBot = projectCrystalPoint(
+                rx,
+                ry - normY * halfThick,
+                rz - normZ * halfThick,
+                m, halfMin, cx, cy
+            )
+            topX[i] = pTop.x; topY[i] = pTop.y
+            botX[i] = pBot.x; botY[i] = pBot.y
+        }
+        val plateTopColor = Color(0xFFE6F6FF).copy(alpha = 0.68f)
+        val plateBotColor = Color(0xFF9AC8E8).copy(alpha = 0.42f)
+        val plateStrutColor = Color(0xFFC8E8FF).copy(alpha = 0.52f)
+        val topStroke = 1.45.dp.toPx()
+        val botStroke = 1.05.dp.toPx()
+        for (i in 0 until nVerts) {
+            val j = (i + 1) % nVerts
+            // Bottom octagon edge
+            drawLine(
+                plateBotColor,
+                Offset(botX[i], botY[i]),
+                Offset(botX[j], botY[j]),
+                strokeWidth = botStroke,
+                cap = StrokeCap.Round
+            )
+            // Thickness strut connecting bottom -> top
+            drawLine(
+                plateStrutColor,
+                Offset(botX[i], botY[i]),
+                Offset(topX[i], topY[i]),
+                strokeWidth = botStroke,
+                cap = StrokeCap.Round
+            )
+            // Top octagon edge
+            drawLine(
+                plateTopColor,
+                Offset(topX[i], topY[i]),
+                Offset(topX[j], topY[j]),
+                strokeWidth = topStroke,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    // 3. Twin Optic Axes (OA1, OA2)
+    if (!isCubic) {
+        drawOpticAxesLines(buffers, halfMin, cx, cy)
+    }
+}
+
 /**
  * Draws the exact 3D Bravais Unit Cell (`a, b, c; alpha, beta, gamma`), glowing atomic lattice nodes,
- * and `2V` optic axes (`OA1`, `OA2`) projected pixel-perfectly inside the raytraced crystal.
+ * and `2V` optic axes (`OA1`, `OA2`) projected pixel-perfectly inside the raytraced crystal
+ * with zero per-frame heap allocations (`SR-11`).
  */
 private fun DrawScope.drawBravaisLatticeOverlay(
     buffers: CrystalUniformBuffers
@@ -686,13 +934,17 @@ private fun DrawScope.drawBravaisLatticeOverlay(
     val cx = size.width * 0.5f
     val cy = size.height * 0.5f
 
-    val projected = Array(8) { i ->
-        projectCrystalPoint(
+    val lx = buffers.latticeX
+    val ly = buffers.latticeY
+    for (i in 0 until 8) {
+        val pt = projectCrystalPoint(
             corners[i * 3],
             corners[i * 3 + 1],
             corners[i * 3 + 2],
             m, halfMin, cx, cy
         )
+        lx[i] = pt.x
+        ly[i] = pt.y
     }
 
     // Draw the 9 secondary lattice edges first, then highlight primary basis vectors a, b, c
@@ -700,18 +952,25 @@ private fun DrawScope.drawBravaisLatticeOverlay(
     val axisStroke = 2.2.dp.toPx()
     val neutralEdge = Color(0xFFDCEBFF).copy(alpha = 0.52f)
     for (e in 3 until 12) {
-        val p0 = projected[UNIT_CELL_EDGES[e * 2]]
-        val p1 = projected[UNIT_CELL_EDGES[e * 2 + 1]]
-        drawLine(neutralEdge, p0, p1, strokeWidth = thinStroke, cap = StrokeCap.Round)
+        val i0 = UNIT_CELL_EDGES[e * 2]
+        val i1 = UNIT_CELL_EDGES[e * 2 + 1]
+        drawLine(
+            neutralEdge,
+            Offset(lx[i0], ly[i0]),
+            Offset(lx[i1], ly[i1]),
+            strokeWidth = thinStroke,
+            cap = StrokeCap.Round
+        )
     }
     // Primary crystallographic basis vectors: a = coral red, b = emerald green, c = sky blue
-    drawLine(Color(0xFFFF6B57), projected[0], projected[1], strokeWidth = axisStroke, cap = StrokeCap.Round)
-    drawLine(Color(0xFF4BE38D), projected[0], projected[2], strokeWidth = axisStroke, cap = StrokeCap.Round)
-    drawLine(Color(0xFF4CB5FF), projected[0], projected[4], strokeWidth = axisStroke, cap = StrokeCap.Round)
+    drawLine(Color(0xFFFF6B57), Offset(lx[0], ly[0]), Offset(lx[1], ly[1]), strokeWidth = axisStroke, cap = StrokeCap.Round)
+    drawLine(Color(0xFF4BE38D), Offset(lx[0], ly[0]), Offset(lx[2], ly[2]), strokeWidth = axisStroke, cap = StrokeCap.Round)
+    drawLine(Color(0xFF4CB5FF), Offset(lx[0], ly[0]), Offset(lx[4], ly[4]), strokeWidth = axisStroke, cap = StrokeCap.Round)
 
     // Glowing atomic lattice nodes at the 8 unit-cell vertices (+ center node for tI/cF)
     val nodeRadius = 3.2.dp.toPx()
-    for (p in projected) {
+    for (i in 0 until 8) {
+        val p = Offset(lx[i], ly[i])
         drawCircle(Color(0xFF9AD8FF).copy(alpha = 0.35f), radius = nodeRadius * 2.0f, center = p)
         drawCircle(Color.White.copy(alpha = 0.92f), radius = nodeRadius, center = p)
     }
@@ -721,24 +980,9 @@ private fun DrawScope.drawBravaisLatticeOverlay(
         drawCircle(Color(0xFFFFF59D), radius = nodeRadius * 1.15f, center = centerNode)
     }
 
-    // Exact 2V Optic Axes OA1 & OA2 emerging through the crystal (coincident when uniaxial 2V = 0)
-    val oaLen = 0.86f
-    val oa1 = crystal.opticAxis1
-    val oa2 = crystal.opticAxis2
-    val oa1Pos = projectCrystalPoint(oa1[0] * oaLen, oa1[1] * oaLen, oa1[2] * oaLen, m, halfMin, cx, cy)
-    val oa1Neg = projectCrystalPoint(-oa1[0] * oaLen, -oa1[1] * oaLen, -oa1[2] * oaLen, m, halfMin, cx, cy)
-    val oaDash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
-    val oaColor = Color(0xFFFFD54F).copy(alpha = 0.88f)
-    drawLine(oaColor, oa1Neg, oa1Pos, strokeWidth = 1.8.dp.toPx(), pathEffect = oaDash, cap = StrokeCap.Round)
-    drawCircle(oaColor, radius = 3.6.dp.toPx(), center = oa1Pos)
-    drawCircle(oaColor, radius = 3.6.dp.toPx(), center = oa1Neg)
-
-    if (crystal.opticAxialAngle2VDeg >= 3f) {
-        val oa2Pos = projectCrystalPoint(oa2[0] * oaLen, oa2[1] * oaLen, oa2[2] * oaLen, m, halfMin, cx, cy)
-        val oa2Neg = projectCrystalPoint(-oa2[0] * oaLen, -oa2[1] * oaLen, -oa2[2] * oaLen, m, halfMin, cx, cy)
-        drawLine(oaColor, oa2Neg, oa2Pos, strokeWidth = 1.8.dp.toPx(), pathEffect = oaDash, cap = StrokeCap.Round)
-        drawCircle(oaColor, radius = 3.6.dp.toPx(), center = oa2Pos)
-        drawCircle(oaColor, radius = 3.6.dp.toPx(), center = oa2Neg)
+    // Exact 2V Optic Axes OA1 & OA2 emerging through the crystal
+    if (crystal.system != CrystalSystem.ISOMETRIC) {
+        drawOpticAxesLines(buffers, halfMin, cx, cy)
     }
 }
 
@@ -822,6 +1066,8 @@ internal fun CrystalViewportCanvas(
                         }
                         if (translucentForLattice) {
                             drawBravaisLatticeOverlay(buffers)
+                        } else {
+                            drawCrystalOpticsOverlay(buffers)
                         }
                     }
                 }
@@ -830,9 +1076,9 @@ internal fun CrystalViewportCanvas(
 }
 
 /**
- * Curated studio-lit macro mineral specimen display crossfading between the 16 bundled
- * mineral photographs matched to the reverse-engineered crystal system, optic sign, and hue,
- * with a live glowing aura driven by the active optical color and harmonic breathing scale.
+ * Curated studio-lit macro mineral specimen display crossfading between the 18 bundled
+ * mineral photographs matched to the crystal system and optic sign, with a live radial aura
+ * whose brightness pulses gently with beat loudness (`overallIntensity`) and zero physical wobble.
  */
 @Composable
 internal fun CrystalSpecimenViewport(
@@ -857,8 +1103,9 @@ internal fun CrystalSpecimenViewport(
             ringModeColor(hudFrame.effectiveScale)
         }
     }
-    val breathScale = hudFrame.opticalState.thicknessScale.coerceIn(0.90f, 1.14f)
-    val tiltDeg = (hudFrame.cutTiltDeg * 0.45f * if (hudFrame.opticSign >= 0f) 1f else -1f).coerceIn(-12f, 12f)
+    val intensity = hudFrame.opticalState.overallIntensity.coerceIn(0f, 1.4f)
+    val auraCoreAlpha = (0.14f + 0.20f * intensity).coerceIn(0.06f, 0.38f)
+    val auraMidAlpha = auraCoreAlpha * 0.30f
 
     Box(
         modifier = modifier
@@ -870,8 +1117,8 @@ internal fun CrystalSpecimenViewport(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        auraColor.copy(alpha = 0.28f),
-                        auraColor.copy(alpha = 0.08f),
+                        auraColor.copy(alpha = auraCoreAlpha),
+                        auraColor.copy(alpha = auraMidAlpha),
                         Color.Transparent
                     ),
                     center = center,
@@ -891,11 +1138,6 @@ internal fun CrystalSpecimenViewport(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(14.dp)
-                    .graphicsLayer {
-                        scaleX = breathScale
-                        scaleY = breathScale
-                        rotationZ = tiltDeg
-                    }
             )
         }
     }

@@ -363,10 +363,10 @@ internal fun PlaybackTab(
         mutableStateOf(ConoscopicFrequencyMode.OCTAVE_FOLDED.name)
     }
     var conoscopicColorSchemeName by androidx.compose.runtime.saveable.rememberSaveable {
-        mutableStateOf(ConoscopicColorScheme.CONSONANCE.name)
+        mutableStateOf(ConoscopicColorScheme.SPECTRUM.name)
     }
     var conoscopicCompensatorName by androidx.compose.runtime.saveable.rememberSaveable {
-        mutableStateOf(ConoscopicCompensator.OFF.name)
+        mutableStateOf(ConoscopicCompensator.TENTH_WAVE.name)
     }
     var conoscopicParallelPolars by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(false)
@@ -384,7 +384,7 @@ internal fun PlaybackTab(
         mutableStateOf(true)
     }
     var conoscopicCrispDiscreteBands by androidx.compose.runtime.saveable.rememberSaveable {
-        mutableStateOf(true)
+        mutableStateOf(false)
     }
     var conoscopicStageModeName by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(ConoscopicStageMode.OPTICS.name)
@@ -409,9 +409,9 @@ internal fun PlaybackTab(
             frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
                 ?: ConoscopicFrequencyMode.OCTAVE_FOLDED,
             colorScheme = ConoscopicColorScheme.entries.firstOrNull { it.name == conoscopicColorSchemeName }
-                ?: ConoscopicColorScheme.CONSONANCE,
+                ?: ConoscopicColorScheme.SPECTRUM,
             compensator = ConoscopicCompensator.entries.firstOrNull { it.name == conoscopicCompensatorName }
-                ?: ConoscopicCompensator.OFF,
+                ?: ConoscopicCompensator.TENTH_WAVE,
             parallelPolars = conoscopicParallelPolars,
             includeMelody = conoscopicIncludeMelody,
             splitChordAndMelody = conoscopicSplitChordAndMelody,

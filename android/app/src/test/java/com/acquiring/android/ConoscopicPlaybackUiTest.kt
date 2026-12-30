@@ -160,7 +160,7 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertDoesNotExist()
 
-        // Switch to Conoscopic Visualizer page (defaults to Split view + Consonance color scheme)
+        // Switch to Conoscopic Visualizer page (defaults to Split view + Spectrum + Blend + lambda/10)
         compose.onNodeWithTag(PLAYBACK_CONOSCOPIC_TOGGLE_TEST_TAG).performClick()
         assertEquals(PlaybackUiPage.CONOSCOPIC, page)
         compose.onNodeWithTag(CONOSCOPIC_PAGE_TEST_TAG).assertIsDisplayed()
@@ -170,7 +170,7 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_HUD_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithTag(PLAYBACK_ROOT_SCRUB_BAR_TEST_TAG).assertIsDisplayed()
         compose.onNodeWithText("View: Split").assertIsDisplayed()
-        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
+        compose.onNodeWithText("Color: Spectrum").assertIsDisplayed()
 
         // Shared header controls remain live
         compose.onNodeWithTag("PlaybackKeySignature").assertIsDisplayed()
@@ -180,26 +180,32 @@ class ConoscopicPlaybackUiTest {
         compose.onNodeWithTag(CONOSCOPIC_FREQ_MODE_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("ν: Register").assertIsDisplayed()
 
-        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithText("Plate: λ").assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo().performClick()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performScrollTo()
+        compose.onNodeWithText("Plate: λ/10").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
         compose.onNodeWithText("Plate: λ/4").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
+        compose.onNodeWithText("Plate: λ").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
+        compose.onNodeWithText("Plate: Off").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_COMPENSATOR_TEST_TAG).performClick()
+        compose.onNodeWithText("Plate: λ/10").assertIsDisplayed()
 
         compose.onNodeWithTag(CONOSCOPIC_POLARS_TEST_TAG).performScrollTo().performClick()
         compose.onNodeWithText("Polars: 0°").assertIsDisplayed()
 
-        // Toggle discrete band separation Crisp <-> Blend (active in default Consonance scheme)
+        // Toggle discrete band separation Blend <-> Crisp (defaults to exact Blend)
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performScrollTo()
-        compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
-        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
         compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
         compose.onNodeWithText("Bands: Crisp").assertIsDisplayed()
+        compose.onNodeWithTag(CONOSCOPIC_BANDS_MODE_TEST_TAG).performClick()
+        compose.onNodeWithText("Bands: Blend").assertIsDisplayed()
 
-        // Switch color schemes via dropdown menu (Spectrum & Michel-Levy)
+        // Switch color schemes via dropdown menu (Consonance & Michel-Levy)
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()
-        compose.onNodeWithTag("ConoscopicColorScheme-SPECTRUM").performClick()
-        compose.onNodeWithText("Color: Spectrum").assertIsDisplayed()
+        compose.onNodeWithTag("ConoscopicColorScheme-CONSONANCE").performClick()
+        compose.onNodeWithText("Color: Consonance").assertIsDisplayed()
 
         // Michel-Levy automatically forces classical additive Blend mode
         compose.onNodeWithTag(CONOSCOPIC_COLOR_SCHEME_TEST_TAG).performScrollTo().performClick()

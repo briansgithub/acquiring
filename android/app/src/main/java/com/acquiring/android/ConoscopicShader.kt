@@ -42,11 +42,13 @@ uniform float4 uPolarParams;
 uniform float4 uPolAnaCosSin;
 // (sharpness, sepMix, overallIntensity, fringeRate)
 uniform float4 uExtraParams;
-// (showCrosshairs, hasCompensator)
-uniform float2 uFlags;
+// (showCrosshairs, hasCompensator, viewCos, viewSin)
+uniform float4 uViewFlags;
 uniform int uLineCount;
 uniform float uLineGammaScale[8];
 uniform float uLineRhoScale[8];
+uniform float uLineSinV[8];
+uniform float uLineCosV[8];
 uniform float uWeight[8];
 uniform float uLinePeakWeight[8];
 uniform float uColorR[8];
@@ -65,14 +67,18 @@ half3 sampleConoscopicLinear(float2 uv) {
         return half3(0.0);
     }
 
-    float sxLab = uv.x * NA_OVER_N;
-    float syLab = uv.y * NA_OVER_N;
+    float2 uvRot = float2(
+        uv.x * uViewFlags.z + uv.y * uViewFlags.w,
+        -uv.x * uViewFlags.w + uv.y * uViewFlags.z
+    );
+    float sxLab = uvRot.x * NA_OVER_N;
+    float syLab = uvRot.y * NA_OVER_N;
     float szLab = sqrt(max(1.0 - sxLab * sxLab - syLab * syLab, 0.0001));
 
     // 1+2. Combined stage rotation + crystal cut tilt via CPU-hoisted orthogonal matrix M
     float3 sXtal = uMCol0 * sxLab + uMCol1 * syLab + uMCol2 * szLab;
 
-    // 3. Optic axes and Bertin/Mallard retardation
+    // 3. Mean optic axes for Biot-Fresnel vibration azimuth & axial factor
     float sinV = uOpticParams.x;
     float cosV = uOpticParams.y;
     float3 a1 = float3(sinV, 0.0, cosV);
@@ -80,13 +86,9 @@ half3 sampleConoscopicLinear(float2 uv) {
 
     float dot1 = clamp(dot(sXtal, a1), -1.0, 1.0);
     float dot2 = clamp(dot(sXtal, a2), -1.0, 1.0);
-    float sin1 = sqrt(max(0.0, 1.0 - dot1 * dot1));
-    float sin2 = sqrt(max(0.0, 1.0 - dot2 * dot2));
 
-    float baseGammaNm = uOpticParams.z * sin1 * sin2 / szLab;
     float axialFactor = max(abs(dot1), abs(dot2)) * sXtal.z / szLab;
     float effectiveRho = uOpticParams.w * axialFactor;
-    float melatopeMask = smoothstep(0.0, 220.0, abs(baseGammaNm));
 
     // 4. Biot-Fresnel eigen-vibration azimuth
     float3 p1 = a1 - sXtal * dot1;
@@ -130,7 +132,7 @@ half3 sampleConoscopicLinear(float2 uv) {
     float cosAP2Psi = uPolarParams.z * cos2Psi + uPolarParams.w * sin2Psi;
     float cosAP2Psi2 = cosAP2Psi * cosAP2Psi;
 
-    bool hasComp = uFlags.y > 0.5;
+    bool hasComp = uViewFlags.y > 0.5;
     bool hasRho = abs(effectiveRho) > 1e-4;
     float cosP = uPolAnaCosSin.x;
     float sinP = uPolAnaCosSin.y;
@@ -139,7 +141,7 @@ half3 sampleConoscopicLinear(float2 uv) {
     float cosP2Psi = cosP * cos2Psi + sinP * sin2Psi;
     float sinP2Psi = sinP * cos2Psi - cosP * sin2Psi;
 
-    // 6. Spectral summation + sharpened dominant-hue demixing
+    // 6. Spectral summation with per-line optic-axis dispersion (r<v / r>v) + exact pitch ring ratios
     float sharpness = uExtraParams.x;
     float sepMix = uExtraParams.y;
     bool useCrisp = sepMix > 1e-4;
@@ -155,7 +157,15 @@ half3 sampleConoscopicLinear(float2 uv) {
         }
         float w = uWeight[i];
         if (w > 0.0) {
-            float delta = baseGammaNm * uLineGammaScale[i] + uPhaseOffset[i] * melatopeMask;
+            float lSinV = uLineSinV[i];
+            float lCosV = uLineCosV[i];
+            float lDot1 = clamp(sXtal.x * lSinV + sXtal.z * lCosV, -1.0, 1.0);
+            float lDot2 = clamp(-sXtal.x * lSinV + sXtal.z * lCosV, -1.0, 1.0);
+            float lSin1 = sqrt(max(0.0, 1.0 - lDot1 * lDot1));
+            float lSin2 = sqrt(max(0.0, 1.0 - lDot2 * lDot2));
+            float lineGammaNm = uOpticParams.z * lSin1 * lSin2 / szLab;
+            float melatopeMask = smoothstep(0.0, 220.0, abs(lineGammaNm));
+            float delta = lineGammaNm * uLineGammaScale[i] + uPhaseOffset[i] * melatopeMask;
             float t;
             if (!hasComp) {
                 if (!hasRho) {
@@ -255,10 +265,15 @@ half4 main(float2 fragCoord) {
     float r = sqrt(r2);
     float edgeAlpha = smoothstep(1.0, 0.980, r);
 
+    float2 uvRot = float2(
+        uv.x * uViewFlags.z + uv.y * uViewFlags.w,
+        -uv.x * uViewFlags.w + uv.y * uViewFlags.z
+    );
+
     if (uLineCount <= 0) {
         float c = 0.0;
-        if (uFlags.x > 0.5) {
-            float axisDist = min(abs(uv.x), abs(uv.y));
+        if (uViewFlags.x > 0.5) {
+            float axisDist = min(abs(uvRot.x), abs(uvRot.y));
             c = (1.0 - smoothstep(0.003, 0.010, axisDist)) * 0.18;
         }
         return half4(half3(c * edgeAlpha), half(edgeAlpha));
@@ -289,8 +304,8 @@ half4 main(float2 fragCoord) {
 
     float3 rgb = toneMapAndGamma(float3(linearAvg));
 
-    if (uFlags.x > 0.5) {
-        float axisDist = min(abs(uv.x), abs(uv.y));
+    if (uViewFlags.x > 0.5) {
+        float axisDist = min(abs(uvRot.x), abs(uvRot.y));
         float hair = (1.0 - smoothstep(0.003, 0.010, axisDist)) * 0.18;
         rgb = min(rgb + float3(hair), float3(1.0));
     }
@@ -483,12 +498,14 @@ private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
         ) {
             lastShowCrosshairs = showCrosshairs
             lastHasCompensator = prepared.hasCompensator
-            shader.setFloatUniform(
-                "uFlags",
-                if (showCrosshairs) 1f else 0f,
-                if (prepared.hasCompensator) 1f else 0f
-            )
         }
+        shader.setFloatUniform(
+            "uViewFlags",
+            if (showCrosshairs) 1f else 0f,
+            if (prepared.hasCompensator) 1f else 0f,
+            prepared.viewCos,
+            prepared.viewSin
+        )
         if (!uniformsInitialized ||
             lastPolarizerAngle != polarizerAngleRad ||
             lastAnalyzerAngle != analyzerAngleRad
@@ -514,6 +531,8 @@ private class ConoscopicAgslRenderer(private val shader: RuntimeShader) {
             shader.setIntUniform("uLineCount", prepared.lineCount)
             shader.setFloatUniform("uLineGammaScale", prepared.lineGammaScale)
             shader.setFloatUniform("uLineRhoScale", prepared.lineRhoScale)
+            shader.setFloatUniform("uLineSinV", prepared.lineSinV)
+            shader.setFloatUniform("uLineCosV", prepared.lineCosV)
             shader.setFloatUniform("uWeight", prepared.weight)
             shader.setFloatUniform("uLinePeakWeight", prepared.linePeakWeight)
             shader.setFloatUniform("uColorR", prepared.colorR)
@@ -660,8 +679,10 @@ private fun ConoscopicApertureCanvasInternal(
                     agslRenderer != null &&
                     nativeCanvas.isHardwareAccelerated
 
+                var activeViewRot = 0f
                 if (evaluateMutableState != null) {
                     val state = evaluateMutableState(nowNanos)
+                    activeViewRot = state.viewRotationRad
                     if (useAgsl) {
                         agslRenderer!!.render(
                             canvas = nativeCanvas,
@@ -681,6 +702,7 @@ private fun ConoscopicApertureCanvasInternal(
                     }
                 } else if (evaluateImmutableState != null) {
                     val state = evaluateImmutableState(nowNanos)
+                    activeViewRot = state.viewRotationRad
                     if (useAgsl) {
                         agslRenderer!!.render(
                             canvas = nativeCanvas,
@@ -700,15 +722,25 @@ private fun ConoscopicApertureCanvasInternal(
                     }
                 }
 
-                if (cardinalTickPaint != null) {
-                    nativeCanvas.drawLine(cx, 0f, cx, tickLen, cardinalTickPaint)
-                    nativeCanvas.drawLine(cx, h - tickLen, cx, h, cardinalTickPaint)
-                    nativeCanvas.drawLine(0f, cy, tickLen, cy, cardinalTickPaint)
-                    nativeCanvas.drawLine(w - tickLen, cy, w, cy, cardinalTickPaint)
-                }
-                if (compTickPaint != null) {
-                    nativeCanvas.drawLine(cx + inner, cy - inner, cx + diag, cy - diag, compTickPaint)
-                    nativeCanvas.drawLine(cx - inner, cy + inner, cx - diag, cy + diag, compTickPaint)
+                if (cardinalTickPaint != null || compTickPaint != null) {
+                    val hasViewRot = abs(activeViewRot) > 1e-4f
+                    if (hasViewRot) {
+                        nativeCanvas.save()
+                        nativeCanvas.rotate((-activeViewRot * 180f / PI.toFloat()), cx, cy)
+                    }
+                    if (cardinalTickPaint != null) {
+                        nativeCanvas.drawLine(cx, 0f, cx, tickLen, cardinalTickPaint)
+                        nativeCanvas.drawLine(cx, h - tickLen, cx, h, cardinalTickPaint)
+                        nativeCanvas.drawLine(0f, cy, tickLen, cy, cardinalTickPaint)
+                        nativeCanvas.drawLine(w - tickLen, cy, w, cy, cardinalTickPaint)
+                    }
+                    if (compTickPaint != null) {
+                        nativeCanvas.drawLine(cx + inner, cy - inner, cx + diag, cy - diag, compTickPaint)
+                        nativeCanvas.drawLine(cx - inner, cy + inner, cx - diag, cy + diag, compTickPaint)
+                    }
+                    if (hasViewRot) {
+                        nativeCanvas.restore()
+                    }
                 }
             }
         }

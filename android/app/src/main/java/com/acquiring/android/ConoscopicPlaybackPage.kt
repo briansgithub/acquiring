@@ -246,9 +246,10 @@ private fun ConoscopicPlaybackPageContent(
         CrystalVisualStyle.SPECIMEN -> CrystalVisualStyle.GEM_3D
     }
     val nextCompensator = when (preferences.compensator) {
-        ConoscopicCompensator.OFF -> ConoscopicCompensator.FULL_WAVE_GYPSUM
-        ConoscopicCompensator.FULL_WAVE_GYPSUM -> ConoscopicCompensator.QUARTER_WAVE_MICA
-        ConoscopicCompensator.QUARTER_WAVE_MICA -> ConoscopicCompensator.OFF
+        ConoscopicCompensator.OFF -> ConoscopicCompensator.TENTH_WAVE
+        ConoscopicCompensator.TENTH_WAVE -> ConoscopicCompensator.QUARTER_WAVE_MICA
+        ConoscopicCompensator.QUARTER_WAVE_MICA -> ConoscopicCompensator.FULL_WAVE_GYPSUM
+        ConoscopicCompensator.FULL_WAVE_GYPSUM -> ConoscopicCompensator.OFF
     }
     val nextFrequencyMode = when (preferences.frequencyMode) {
         ConoscopicFrequencyMode.OCTAVE_FOLDED -> ConoscopicFrequencyMode.REGISTER_MAPPED
