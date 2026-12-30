@@ -240,9 +240,15 @@ internal data class ConoscopicVisualPreferences(
     val crispDiscreteBands: Boolean = false,
     val stageMode: ConoscopicStageMode = ConoscopicStageMode.OPTICS,
     val crystalStyle: CrystalVisualStyle = CrystalVisualStyle.GEM_3D,
+    val showCrystalIndicatrix: Boolean = false,
+    val showCrystalCutPlate: Boolean = false,
+    val showCrystalOpticAxes: Boolean = false,
     val showCrosshairs: Boolean = true,
     val showHud: Boolean = true
-)
+) {
+    val hasAnyCrystalGuide: Boolean
+        get() = showCrystalIndicatrix || showCrystalCutPlate || showCrystalOpticAxes
+}
 
 @Immutable
 internal data class ConoscopicHarmonicFrame(

@@ -78,6 +78,7 @@ internal const val CONOSCOPIC_MINERAL_BADGE_TEST_TAG = "ConoscopicMineralBadge"
 internal const val CONOSCOPIC_HUD_TEST_TAG = "ConoscopicHud"
 internal const val CONOSCOPIC_STAGE_MODE_TEST_TAG = "ConoscopicStageMode"
 internal const val CONOSCOPIC_CRYSTAL_STYLE_TEST_TAG = "ConoscopicCrystalStyle"
+internal const val CONOSCOPIC_CRYSTAL_GUIDES_TEST_TAG = "ConoscopicCrystalGuides"
 internal const val CONOSCOPIC_SPLIT_TOGGLE_TEST_TAG = "ConoscopicSplitToggle"
 internal const val CONOSCOPIC_COLOR_SCHEME_TEST_TAG = "ConoscopicColorScheme"
 internal const val CONOSCOPIC_BANDS_MODE_TEST_TAG = "ConoscopicBandsMode"
@@ -234,6 +235,7 @@ private fun ConoscopicPlaybackPageContent(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     var colorMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    var guidesMenuExpanded by rememberSaveable { mutableStateOf(false) }
 
     val nextStageMode = when (preferences.stageMode) {
         ConoscopicStageMode.OPTICS -> ConoscopicStageMode.CRYSTAL
@@ -630,6 +632,148 @@ private fun ConoscopicPlaybackPageContent(
                         onPreferencesChange(preferences.copy(crystalStyle = nextCrystalStyle))
                     }
                 )
+            }
+            if (preferences.stageMode != ConoscopicStageMode.OPTICS &&
+                preferences.crystalStyle == CrystalVisualStyle.GEM_3D
+            ) {
+                val enabledCount =
+                    (if (preferences.showCrystalIndicatrix) 1 else 0) +
+                        (if (preferences.showCrystalCutPlate) 1 else 0) +
+                        (if (preferences.showCrystalOpticAxes) 1 else 0)
+                val guidesStateLabel = when {
+                    enabledCount == 0 -> "Off"
+                    enabledCount == 3 -> "All"
+                    enabledCount == 2 -> "2 On"
+                    preferences.showCrystalIndicatrix -> "Indicatrix"
+                    preferences.showCrystalCutPlate -> "Cut Plate"
+                    else -> "Optic Axes"
+                }
+                Box {
+                    ConoscopicControlChip(
+                        label = "Guides: $guidesStateLabel",
+                        active = enabledCount > 0,
+                        contentDesc = "3D gem internal optical guides",
+                        stateDesc = guidesStateLabel,
+                        testTag = CONOSCOPIC_CRYSTAL_GUIDES_TEST_TAG,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            guidesMenuExpanded = true
+                        }
+                    )
+                    DropdownMenu(
+                        expanded = guidesMenuExpanded,
+                        onDismissRequest = { guidesMenuExpanded = false },
+                        modifier = Modifier
+                            .width(248.dp)
+                            .background(CONOSCOPIC_CARD_BG)
+                    ) {
+                        val allOn = enabledCount == 3
+                        DropdownMenuItem(
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (allOn) "Hide All Guides" else "Show All Guides",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (allOn) Color.White else MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = if (allOn) "Pure solid faceted 3D gem" else "Indicatrix, cut plate, and optic axes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CONOSCOPIC_MUTED_TEXT,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val target = !allOn
+                                onPreferencesChange(
+                                    preferences.copy(
+                                        showCrystalIndicatrix = target,
+                                        showCrystalCutPlate = target,
+                                        showCrystalOpticAxes = target
+                                    )
+                                )
+                                guidesMenuExpanded = false
+                            },
+                            modifier = Modifier.testTag("ConoscopicCrystalGuide-ALL")
+                        )
+                        listOf(
+                            Triple(
+                                "Optical Indicatrix",
+                                "Stretched egg (+) / flattened lens (−) loops",
+                                Triple(
+                                    preferences.showCrystalIndicatrix,
+                                    "ConoscopicCrystalGuide-INDICATRIX"
+                                ) {
+                                    preferences.copy(showCrystalIndicatrix = !preferences.showCrystalIndicatrix)
+                                }
+                            ),
+                            Triple(
+                                "Cut Plate",
+                                "Inversion tilt & extension thickness wafer",
+                                Triple(
+                                    preferences.showCrystalCutPlate,
+                                    "ConoscopicCrystalGuide-CUT_PLATE"
+                                ) {
+                                    preferences.copy(showCrystalCutPlate = !preferences.showCrystalCutPlate)
+                                }
+                            ),
+                            Triple(
+                                "Optic Axes (2V)",
+                                "Twin gold eye axes OA₁ and OA₂",
+                                Triple(
+                                    preferences.showCrystalOpticAxes,
+                                    "ConoscopicCrystalGuide-OPTIC_AXES"
+                                ) {
+                                    preferences.copy(showCrystalOpticAxes = !preferences.showCrystalOpticAxes)
+                                }
+                            )
+                        ).forEach { (title, subtitle, meta) ->
+                            val (checked, tag, updater) = meta
+                            DropdownMenuItem(
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (checked) MaterialTheme.colorScheme.primary else Color.White,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CONOSCOPIC_MUTED_TEXT,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                trailingIcon = if (checked) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPreferencesChange(updater())
+                                    guidesMenuExpanded = false
+                                },
+                                modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+                }
             }
             if (preferences.stageMode != ConoscopicStageMode.BOTH) {
                 ConoscopicControlChip(
@@ -1407,6 +1551,9 @@ private fun ConoscopicCrystalStageCard(
                         crystalStyle = preferences.crystalStyle,
                         isPlaying = isPlaying,
                         hudFrameState = hudFrameState,
+                        showIndicatrix = preferences.showCrystalIndicatrix,
+                        showCutPlate = preferences.showCrystalCutPlate,
+                        showOpticAxes = preferences.showCrystalOpticAxes,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1478,6 +1625,9 @@ private fun ConoscopicCrystalPanel(
                         crystalStyle = preferences.crystalStyle,
                         isPlaying = isPlaying,
                         hudFrameState = hudFrameState,
+                        showIndicatrix = preferences.showCrystalIndicatrix,
+                        showCutPlate = preferences.showCrystalCutPlate,
+                        showOpticAxes = preferences.showCrystalOpticAxes,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

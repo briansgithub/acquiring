@@ -392,6 +392,15 @@ internal fun PlaybackTab(
     var conoscopicCrystalStyleName by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(CrystalVisualStyle.GEM_3D.name)
     }
+    var conoscopicShowCrystalIndicatrix by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var conoscopicShowCrystalCutPlate by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var conoscopicShowCrystalOpticAxes by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
     val conoscopicPreferences = remember(
         conoscopicFreqModeName,
         conoscopicColorSchemeName,
@@ -403,7 +412,10 @@ internal fun PlaybackTab(
         conoscopicShowHud,
         conoscopicCrispDiscreteBands,
         conoscopicStageModeName,
-        conoscopicCrystalStyleName
+        conoscopicCrystalStyleName,
+        conoscopicShowCrystalIndicatrix,
+        conoscopicShowCrystalCutPlate,
+        conoscopicShowCrystalOpticAxes
     ) {
         ConoscopicVisualPreferences(
             frequencyMode = ConoscopicFrequencyMode.entries.firstOrNull { it.name == conoscopicFreqModeName }
@@ -421,7 +433,10 @@ internal fun PlaybackTab(
             stageMode = ConoscopicStageMode.entries.firstOrNull { it.name == conoscopicStageModeName }
                 ?: ConoscopicStageMode.OPTICS,
             crystalStyle = CrystalVisualStyle.entries.firstOrNull { it.name == conoscopicCrystalStyleName }
-                ?: CrystalVisualStyle.GEM_3D
+                ?: CrystalVisualStyle.GEM_3D,
+            showCrystalIndicatrix = conoscopicShowCrystalIndicatrix,
+            showCrystalCutPlate = conoscopicShowCrystalCutPlate,
+            showCrystalOpticAxes = conoscopicShowCrystalOpticAxes
         )
     }
     val conoscopicSectionData = remember(section, melody, songIonianKey, isConoscopicPage) {
@@ -1621,6 +1636,9 @@ internal fun PlaybackTab(
                     conoscopicCrispDiscreteBands = next.crispDiscreteBands
                     conoscopicStageModeName = next.stageMode.name
                     conoscopicCrystalStyleName = next.crystalStyle.name
+                    conoscopicShowCrystalIndicatrix = next.showCrystalIndicatrix
+                    conoscopicShowCrystalCutPlate = next.showCrystalCutPlate
+                    conoscopicShowCrystalOpticAxes = next.showCrystalOpticAxes
                 }
             }
 

@@ -488,7 +488,8 @@ internal class CrystalAgslRenderer {
         height: Float,
         buffers: CrystalUniformBuffers,
         modeColor: Color,
-        translucentForLattice: Boolean
+        translucentForLattice: Boolean,
+        translucentAmount: Float = if (translucentForLattice) 0.52f else 0f
     ) {
         val crystal = buffers.crystal
         val m = buffers.rotWorldToCrystal
@@ -500,7 +501,7 @@ internal class CrystalAgslRenderer {
         shader.setFloatUniform("uNavg", crystal.nAvg)
         shader.setFloatUniform("uDispersion", gemFire)
         shader.setFloatUniform("uIntensity", buffers.overallIntensity)
-        shader.setFloatUniform("uTranslucent", if (translucentForLattice) 0.52f else 0.28f)
+        shader.setFloatUniform("uTranslucent", translucentAmount)
         shader.setFloatUniform("uCrispMix", if (buffers.bandSharpness > 1.5f) 1f else 0f)
         shader.setFloatUniform("uModeR", modeColor.red.toDouble().pow(2.2).toFloat())
         shader.setFloatUniform("uModeG", modeColor.green.toDouble().pow(2.2).toFloat())
@@ -536,7 +537,8 @@ internal class CrystalSoftwareRenderer(private val gridSize: Int = 112) {
     fun renderPixels(
         buffers: CrystalUniformBuffers,
         modeColor: Color,
-        translucentForLattice: Boolean
+        translucentForLattice: Boolean,
+        translucentAmount: Float = if (translucentForLattice) 0.52f else 0f
     ): IntArray {
         val crystal = buffers.crystal
         val m = buffers.rotWorldToCrystal
@@ -562,7 +564,7 @@ internal class CrystalSoftwareRenderer(private val gridSize: Int = 112) {
         val roy = m[5] * camZ
         val roz = m[8] * camZ
         val f0Base = ((nAvg - 1f) / (nAvg + 1f)).let { it * it }
-        val translucent = if (translucentForLattice) 0.52f else 0.28f
+        val translucent = translucentAmount
 
         var idx = 0
         for (py in 0 until gridSize) {
@@ -670,9 +672,10 @@ internal class CrystalSoftwareRenderer(private val gridSize: Int = 112) {
         height: Float,
         buffers: CrystalUniformBuffers,
         modeColor: Color,
-        translucentForLattice: Boolean
+        translucentForLattice: Boolean,
+        translucentAmount: Float = if (translucentForLattice) 0.52f else 0f
     ) {
-        renderPixels(buffers, modeColor, translucentForLattice)
+        renderPixels(buffers, modeColor, translucentForLattice, translucentAmount)
         bitmap.setPixels(pixels, 0, gridSize, 0, 0, gridSize, gridSize)
         dstRect.set(0f, 0f, width, height)
         canvas.drawBitmap(bitmap, srcRect, dstRect, paint)
@@ -770,80 +773,84 @@ private fun DrawScope.drawOpticAxesLines(
  * 3. **Two Eye Axes (`OA1`, `OA2`):** dashed gold optic axes at `+-V` emerging through the gem.
  */
 private fun DrawScope.drawCrystalOpticsOverlay(
-    buffers: CrystalUniformBuffers
+    buffers: CrystalUniformBuffers,
+    showIndicatrix: Boolean,
+    showCutPlate: Boolean,
+    showOpticAxes: Boolean
 ) {
     val crystal = buffers.crystal
     val m = buffers.rotCrystalToWorld
     val halfMin = size.minDimension * 0.5f
     val cx = size.width * 0.5f
     val cy = size.height * 0.5f
+    val isCubic = crystal.system == CrystalSystem.ISOMETRIC
 
     // 1. Optical Indicatrix (prolate egg for Major +, oblate lens for Minor -, sphere for cubic)
-    val isCubic = crystal.system == CrystalSystem.ISOMETRIC
-    val sinV = sin((crystal.opticAxialAngle2VDeg * 0.5 * PI / 180.0)).toFloat()
-    val biaxialFlatten = 0.05f * sinV * sinV
-    val indRx: Float
-    val indRy: Float
-    val indRz: Float
-    val indColor: Color
-    when {
-        isCubic -> {
-            indRx = 0.28f; indRy = 0.28f; indRz = 0.28f
-            indColor = Color(0xFFA8B5CC).copy(alpha = 0.42f)
-        }
-        crystal.opticSign >= 0f -> {
-            // Prolate stretched egg along c (+Z): major-type (+)
-            indRx = 0.26f; indRy = 0.26f - biaxialFlatten; indRz = 0.46f
-            indColor = Color(0xFF7BE8FF).copy(alpha = 0.72f)
-        }
-        else -> {
-            // Oblate flattened lens perpendicular to c (+Z): minor-type (-)
-            indRx = 0.44f; indRy = 0.44f - biaxialFlatten; indRz = 0.22f
-            indColor = Color(0xFFD2A4FF).copy(alpha = 0.72f)
-        }
-    }
-
-    val indStroke = 1.4.dp.toPx()
-    val eqStroke = 1.15.dp.toPx()
-    val segs = CrystalUniformBuffers.INDICATRIX_SEGMENTS
-    val mx = buffers.meridianX
-    val my = buffers.meridianY
-
-    // Helper to project & draw one meridian loop using pre-allocated buffers
-    // Plane 0: XZ (eye-line meridian), Plane 1: YZ (perpendicular meridian), Plane 2: XY (equator)
-    for (plane in 0 until 3) {
-        for (i in 0..segs) {
-            val c = INDICATRIX_COS[i]
-            val s = INDICATRIX_SIN[i]
-            val px: Float
-            val py: Float
-            val pz: Float
-            when (plane) {
-                0 -> { px = indRx * c; py = 0f; pz = indRz * s }
-                1 -> { px = 0f; py = indRy * c; pz = indRz * s }
-                else -> { px = indRx * c; py = indRy * s; pz = 0f }
+    if (showIndicatrix) {
+        val sinV = sin((crystal.opticAxialAngle2VDeg * 0.5 * PI / 180.0)).toFloat()
+        val biaxialFlatten = 0.05f * sinV * sinV
+        val indRx: Float
+        val indRy: Float
+        val indRz: Float
+        val indColor: Color
+        when {
+            isCubic -> {
+                indRx = 0.28f; indRy = 0.28f; indRz = 0.28f
+                indColor = Color(0xFFA8B5CC).copy(alpha = 0.42f)
             }
-            val pt = projectCrystalPoint(px, py, pz, m, halfMin, cx, cy)
-            mx[i] = pt.x
-            my[i] = pt.y
+            crystal.opticSign >= 0f -> {
+                // Prolate stretched egg along c (+Z): major-type (+)
+                indRx = 0.26f; indRy = 0.26f - biaxialFlatten; indRz = 0.46f
+                indColor = Color(0xFF7BE8FF).copy(alpha = 0.72f)
+            }
+            else -> {
+                // Oblate flattened lens perpendicular to c (+Z): minor-type (-)
+                indRx = 0.44f; indRy = 0.44f - biaxialFlatten; indRz = 0.22f
+                indColor = Color(0xFFD2A4FF).copy(alpha = 0.72f)
+            }
         }
-        val color = if (plane == 2) indColor.copy(alpha = indColor.alpha * 0.85f) else indColor
-        val sw = if (plane == 2) eqStroke else indStroke
-        val pe = if (plane == 1) INDICATRIX_DASH_EFFECT else null
-        for (i in 0 until segs) {
-            drawLine(
-                color = color,
-                start = Offset(mx[i], my[i]),
-                end = Offset(mx[i + 1], my[i + 1]),
-                strokeWidth = sw,
-                pathEffect = pe,
-                cap = StrokeCap.Round
-            )
+
+        val indStroke = 1.4.dp.toPx()
+        val eqStroke = 1.15.dp.toPx()
+        val segs = CrystalUniformBuffers.INDICATRIX_SEGMENTS
+        val mx = buffers.meridianX
+        val my = buffers.meridianY
+
+        // Plane 0: XZ (eye-line meridian), Plane 1: YZ (perpendicular meridian), Plane 2: XY (equator)
+        for (plane in 0 until 3) {
+            for (i in 0..segs) {
+                val c = INDICATRIX_COS[i]
+                val s = INDICATRIX_SIN[i]
+                val px: Float
+                val py: Float
+                val pz: Float
+                when (plane) {
+                    0 -> { px = indRx * c; py = 0f; pz = indRz * s }
+                    1 -> { px = 0f; py = indRy * c; pz = indRz * s }
+                    else -> { px = indRx * c; py = indRy * s; pz = 0f }
+                }
+                val pt = projectCrystalPoint(px, py, pz, m, halfMin, cx, cy)
+                mx[i] = pt.x
+                my[i] = pt.y
+            }
+            val color = if (plane == 2) indColor.copy(alpha = indColor.alpha * 0.85f) else indColor
+            val sw = if (plane == 2) eqStroke else indStroke
+            val pe = if (plane == 1) INDICATRIX_DASH_EFFECT else null
+            for (i in 0 until segs) {
+                drawLine(
+                    color = color,
+                    start = Offset(mx[i], my[i]),
+                    end = Offset(mx[i + 1], my[i + 1]),
+                    strokeWidth = sw,
+                    pathEffect = pe,
+                    cap = StrokeCap.Round
+                )
+            }
         }
     }
 
     // 2. Cut Plate: tilted across the eye line (rotation around crystal X) with thickness = note layers
-    if (!isCubic) {
+    if (showCutPlate && !isCubic) {
         val tilt = crystal.cutTiltRad
         val cTilt = cos(tilt.toDouble()).toFloat()
         val sTilt = sin(tilt.toDouble()).toFloat()
@@ -914,7 +921,7 @@ private fun DrawScope.drawCrystalOpticsOverlay(
     }
 
     // 3. Twin Optic Axes (OA1, OA2)
-    if (!isCubic) {
+    if (showOpticAxes && !isCubic) {
         drawOpticAxesLines(buffers, halfMin, cx, cy)
     }
 }
@@ -999,6 +1006,9 @@ internal fun CrystalViewportCanvas(
     crystalStyle: CrystalVisualStyle,
     isPlaying: Boolean,
     hudFrameState: State<ConoscopicHarmonicFrame?>? = null,
+    showIndicatrix: Boolean = false,
+    showCutPlate: Boolean = false,
+    showOpticAxes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val buffers = remember { CrystalUniformBuffers() }
@@ -1013,6 +1023,12 @@ internal fun CrystalViewportCanvas(
         if (agslRenderer == null) CrystalSoftwareRenderer(gridSize = 112) else null
     }
     val translucentForLattice = crystalStyle == CrystalVisualStyle.LATTICE
+    val hasAnyGuide = showIndicatrix || showCutPlate || showOpticAxes
+    val translucentAmount = when {
+        translucentForLattice -> 0.52f
+        hasAnyGuide -> 0.28f
+        else -> 0f
+    }
 
     Box(modifier = modifier) {
         androidx.compose.foundation.layout.Spacer(
@@ -1051,7 +1067,8 @@ internal fun CrystalViewportCanvas(
                                 height = size.height,
                                 buffers = buffers,
                                 modeColor = modeColor,
-                                translucentForLattice = translucentForLattice
+                                translucentForLattice = translucentForLattice,
+                                translucentAmount = translucentAmount
                             )
                         } else {
                             val fallback = softwareRenderer ?: CrystalSoftwareRenderer(gridSize = 96)
@@ -1061,13 +1078,19 @@ internal fun CrystalViewportCanvas(
                                 height = size.height,
                                 buffers = buffers,
                                 modeColor = modeColor,
-                                translucentForLattice = translucentForLattice
+                                translucentForLattice = translucentForLattice,
+                                translucentAmount = translucentAmount
                             )
                         }
                         if (translucentForLattice) {
                             drawBravaisLatticeOverlay(buffers)
-                        } else {
-                            drawCrystalOpticsOverlay(buffers)
+                        } else if (hasAnyGuide) {
+                            drawCrystalOpticsOverlay(
+                                buffers = buffers,
+                                showIndicatrix = showIndicatrix,
+                                showCutPlate = showCutPlate,
+                                showOpticAxes = showOpticAxes
+                            )
                         }
                     }
                 }
